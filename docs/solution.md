@@ -113,7 +113,7 @@ page, result lookup (roll number + date of birth, rate limited), published answe
 | A sheet for a candidate not on the roster | REVIEW ("candidate not on the roster"), never scored automatically. It may be a wrong barcode, a candidate moved by a late re-allocation, or fraud. |
 | Same barcode, different content | Keep the first stored sheet, store the second image too, record a conflict for a person; batch status shows it as a conflict. Never replace silently. |
 | Bytes that do not match the manifest hash | Rejected (422) without storing anything: the file was damaged in transit and the hub uploads it again. Different from a *corrupt scan* (the hub's own file is broken, hash matches): that one is stored, marked CORRUPT, and someone is told. |
-| SD for normalisation: population or sample? Rounding? | Population SD (divide by n): the candidates scored are the whole population, not a sample of it. Rounding to 2 decimals half away from zero. Both asked of the board; easy to change because normalisation is versioned. |
+| SD for normalisation: population or sample? Rounding? Over whom? | **Confirmed by Algohire, 5 Dec 2026:** "1. Use the population standard deviation for both the shift and the overall figures, taken across candidates who appeared and were scored. 2. Round half away from zero. Keep full precision through the calculation and round only the final normalised mark to 2 decimal places." The implementation matches (DR18): population SD (divide by n) for each shift and overall; inputs are only SCORABLE sheets scored against the current key with no open barcode conflict (absent candidates have no sheet; REVIEW, CORRUPT, not-yet-ingested and conflicting sheets are excluded); no intermediate value is rounded; the final mark is rounded half away from zero, so -2.345 becomes -2.35. |
 | What if a shift's SD is 0? | Its candidates get the overall mean (the formula would divide by zero). Practically impossible with 150 questions, but defined. |
 | How does a candidate with several correct answers to one question score? | Marking any one accepted option is correct (+1). Marking two options is not possible in our data (one character per question); a real OMR would report it as invalid and the sheet would go to review. |
 | "Live at the exact minute, for everyone at once" vs caches, many API instances and clock skew | The decision is made per request on the server, with the shared controllable clock: the read model's pointer carries each revision's minute, written well before it. No job has to fire at the minute, so nothing can be late or partial. |
@@ -282,12 +282,24 @@ scores stragglers. "Done" is decided by counting scorable sheets against scores 
 timers. Each chunk is one transaction with `ON CONFLICT (sheet, key) DO NOTHING`: a crash rolls it
 back, a retry or duplicate writes nothing twice.
 
-**DR18. Integer quarter-marks; normalisation in floating point, rounded once.** Marks are stored as
-quarters (+4/-1/0), so they are exact. Normalisation needs a square root, so it uses doubles, summed
-in a fixed order (by shift, then applicant id) so it is reproducible, rounded once to hundredths half
-away from zero with a 1e-9 tolerance (so 1.005 rounds to 1.01 although binary stores 1.00499...), and
-stored as integer hundredths. An independent implementation in the scenario runner reproduces every
-stored value exactly.
+**DR18. Integer quarter-marks; normalisation in floating point, rounded once (confirmed by Algohire, 5 Dec 2026).**
+Marks are stored as quarters (+4/-1/0), so they are exact. *Who counts:* candidates who appeared and
+were scored: the normalisation query (`services/scoring/src/process.ts`, `runNormalisation`) takes
+only sheets with status SCORABLE scored against each shift's current key, and skips any sheet with an
+open barcode conflict. Absent candidates have no sheet; REVIEW (unreadable, not on the roster,
+malformed), CORRUPT and not-yet-ingested sheets are never SCORABLE. *How:* the population SD (divide by
+n) for each shift and for all of them together (`meanAndPopulationSd` in
+`services/scoring/src/normalise.ts`). Means, SDs and the scaled value stay in double precision, summed
+in a fixed order (by shift, then applicant id) so the result is reproducible; only the final normalised
+mark is rounded, to hundredths, half away from zero (`toHundredthsHalfAwayFromZero`: -2.345 -> -2.35,
+2.345 -> 2.35), and stored as integer hundredths. The rounding adds 1e-9 on the hundredths scale so a
+value that is exactly .xx5 in decimal but stored as .xx4999... in binary still rounds away from zero;
+it can only change a value within 1e-11 of a rounding boundary. A shift with SD 0 gets the overall mean.
+The scenario runner's independent implementation (`recomputeNormalisation` in
+`scenarios/src/scenarios/scoring-common.ts`) follows the same rules and reproduces every stored value
+exactly; `services/scoring/test/normalise.test.ts` checks both against hand-calculated examples with
+negative marks and an exact .xx5 (and shows that rounding the means and SDs first would give 10.59
+instead of 10.67).
 
 **DR19. Normalisation is serialised and re-checked under its lock.** Two workers could otherwise both
 see a process waiting and write two identical versions (this happened; found by the Scenario 10 run,

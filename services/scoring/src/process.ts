@@ -170,10 +170,16 @@ export async function runNormalisation(db: Db, processId: string, storage: Sheet
         keys.set(shift, key);
       }
 
+      // WHO counts (confirmed by Algohire, 5 Dec 2026: "candidates who appeared and were
+      // scored"): only SCORABLE sheets scored against the shift's current key. Excluded:
+      // absent candidates (no sheet), REVIEW (unreadable, not on roster, malformed),
+      // CORRUPT, sheets not yet ingested, and any sheet with an open barcode conflict
+      // (two different contents for one sheet id: which one is genuine is undecided).
       const marks = await tx.$queryRaw<{ id: bigint; sheet_id: string; applicant_id: string; shift: number; quarters: number; wrong: number }[]>`
         SELECT x.id, x.sheet_id, x.applicant_id::text, x.shift, x.quarters, x.wrong
           FROM scores x JOIN sheets s ON s.sheet_id = x.sheet_id
-         WHERE s.status = 'SCORABLE' AND x.key_version_id = ANY(${[...keys.values()].map((k) => k.id)}::uuid[])`;
+         WHERE s.status = 'SCORABLE' AND x.key_version_id = ANY(${[...keys.values()].map((k) => k.id)}::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM sheet_conflicts c WHERE c.sheet_id = s.sheet_id)`;
       const result = normalise(marks.map((m) => ({ applicantId: m.applicant_id, shift: m.shift, quarters: m.quarters })));
       const reviewPending = await tx.sheet.count({ where: { status: { in: ['REVIEW', 'RECEIVED'] } } });
       const last = await tx.normalisationVersion.findFirst({ orderBy: { version: 'desc' }, select: { version: true } });

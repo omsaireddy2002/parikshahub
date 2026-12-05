@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEvent } from '@pariksha/shared';
 import { ingestSheet } from '../src/ingest';
@@ -46,6 +47,36 @@ describe('re-scoring process', () => {
     expect(await prisma.score.count({ where: { keyVersionId: p.keyVersionId } })).toBe(60);
     expect(await checkRescoreComplete(prisma, p.id)).toBe(true);
     expect((await prisma.rescoreProcess.findUniqueOrThrow({ where: { id: p.id } })).status).toBe('NORMALISING');
+  });
+
+  it('normalisation counts only candidates who appeared and were scored: review, corrupt and conflicting sheets are left out', async () => {
+    // 30 good sheets in shift 1, plus one unreadable (REVIEW) and one corrupt (CORRUPT).
+    const { entries, sheets } = await sheetsInShift1(30);
+    // Two more sheets with new barcodes: neither can be scored.
+    const unreadable = sheetFor({ applicantId: randomUUID(), shift: 1 }, { unreadableRate: 1 });
+    const corrupt = sheetFor({ applicantId: randomUUID(), shift: 1 }, { corrupt: true });
+    await createBatch(prisma, 'HUB-B', 'B2', [unreadable, corrupt].map((s) => ({ sheetId: s.sheetId, contentHash: s.contentHash })));
+    for (const s of [unreadable, corrupt]) {
+      await uploadSheet(prisma, { storage, queues }, 'HUB-B', 'B2', s.sheetId, s.body);
+      await ingestSheet(prisma, { storage, queues }, s.sheetId).catch(() => undefined); // the corrupt one throws (DLQ)
+    }
+    // Another hub sends one of the 30 barcodes with different content: a conflict.
+    const altered = sheetFor(entries[5], { altered: true });
+    await createBatch(prisma, 'HUB-C', 'C1', [{ sheetId: altered.sheetId, contentHash: altered.contentHash }]);
+    expect((await uploadSheet(prisma, { storage, queues }, 'HUB-C', 'C1', altered.sheetId, altered.body)).kind).toBe('conflict');
+    expect(await prisma.sheet.groupBy({ by: ['status'], _count: true })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: 'REVIEW', _count: 1 }), expect.objectContaining({ status: 'CORRUPT', _count: 1 })]),
+    );
+
+    const p = await publishAndStart(keyFor(1));
+    await allChunks(p.id);
+    await checkRescoreComplete(prisma, p.id);
+    expect(await runNormalisation(prisma, p.id, storage)).toBe('done');
+    const v = await prisma.normalisationVersion.findFirstOrThrow({ orderBy: { version: 'desc' } });
+    const included = new Set((await prisma.normalisedMark.findMany({ where: { normalisationVersionId: v.id } })).map((m) => m.applicantId));
+    expect(included.size).toBe(29); // 30 scored, minus the one with an open conflict
+    expect(included.has(entries[5].applicantId)).toBe(false);
+    expect(sheets.length).toBe(30);
   });
 
   it('a crash in the middle of a chunk leaves nothing of that chunk; the retry completes it exactly', async () => {

@@ -3,7 +3,7 @@
  *
  *   normalised = (raw - shift mean) / shift SD * overall SD + overall mean
  *
- * Decisions (DR18 in docs/solution.md; the board is asked to confirm):
+ * Decisions (DR18 in docs/solution.md; confirmed by Algohire, 5 Dec 2026):
  *  - raw marks are quarters / 4 (exact);
  *  - SD is the POPULATION standard deviation (divide by n), over the candidates
  *    actually scored; "overall" means all scored candidates of all shifts;

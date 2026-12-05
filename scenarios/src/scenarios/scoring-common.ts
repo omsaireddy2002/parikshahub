@@ -95,7 +95,8 @@ export function recomputeNormalisation(marks: { applicantId: string; shift: numb
   const overall = stats(sorted.map((m) => m.rawQuarters / 4));
   const byShift = new Map<number, { mean: number; sd: number }>();
   for (const s of [...new Set(sorted.map((m) => m.shift))]) byShift.set(s, stats(sorted.filter((m) => m.shift === s).map((m) => m.rawQuarters / 4)));
-  const round = (x: number) => (x < 0 ? -1 : 1) * Math.floor(Math.abs(x) * 100 + 0.5 + 1e-9);
+  // Half away from zero at the very end only; "|| 0" avoids a negative zero.
+  const round = (x: number) => (x < 0 ? -1 : 1) * Math.floor(Math.abs(x) * 100 + 0.5 + 1e-9) || 0;
   return new Map(
     sorted.map((m) => {
       const s = byShift.get(m.shift)!;
