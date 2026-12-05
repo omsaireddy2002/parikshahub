@@ -1,0 +1,12 @@
+# Assessment brief: not part of the submission
+brief.pdf
+
+node_modules/
+dist/
+generated/
+*.log
+.env
+.env.*
+!.env.example
+coverage/
+.DS_Store
