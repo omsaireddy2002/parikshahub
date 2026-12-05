@@ -17,6 +17,8 @@ export const EVENT_TYPES = {
   KeyRevised: 'KeyRevised',
   ShiftRescored: 'ShiftRescored',
   NormalisationCompleted: 'NormalisationCompleted',
+  CandidatesRegistered: 'CandidatesRegistered',
+  ResultPublished: 'ResultPublished',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -111,11 +113,41 @@ export interface ShiftRescoredV1 {
   sheetsScored: number;
 }
 
-/** scoring -> (results: to come). A new normalisation version exists; marks may have changed. */
+/**
+ * scoring -> results. A new normalisation version exists. Its ~9 lakh marks
+ * are NOT in the event: they are in a gzipped NDJSON snapshot in object
+ * storage (snapshotKey), whose sha256 the consumer checks before importing.
+ * One line per candidate:
+ *   {"applicantId","shift","rawQuarters","normalisedHundredths","wrong","sheetId"}
+ */
 export interface NormalisationCompletedV1 {
   normalisationVersionId: string;
   version: number;
   keyVersionIds: Record<string, string>; // shift -> key version used
   candidates: number;
+  snapshotBucket: string;
+  snapshotKey: string;
+  snapshotSha256: string;
   completedAt: string;
+}
+
+/**
+ * allocation -> results. Personal details results needs for merit and display
+ * (name, date of birth, roll number). A dedicated event, sent only to results,
+ * so payments (which consumes ApplicationSubmitted) never receives them.
+ * Batched: 1 candidate per API submission, up to 1,000 per event for bulk data.
+ */
+export interface CandidatesRegisteredV1 {
+  candidates: { applicantId: string; rollNumber: string; name: string; dateOfBirth: string }[]; // dateOfBirth YYYY-MM-DD
+}
+
+/** results -> (departments, notifications: to come). A result revision went live. */
+export interface ResultPublishedV1 {
+  publicationId: string;
+  revisionId: string;
+  revisionNo: number;
+  normalisationVersionId: string;
+  liveFrom: string;
+  reason: string;
+  candidates: number;
 }

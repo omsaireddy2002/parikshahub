@@ -7,7 +7,7 @@
  * needs no change in the producer's code.
  */
 
-export type ServiceName = 'payments' | 'allocation' | 'scoring';
+export type ServiceName = 'payments' | 'allocation' | 'scoring' | 'results';
 
 export function eventQueueName(service: ServiceName): string {
   return `${service}.events`;
@@ -24,7 +24,9 @@ export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
   SeatsAssigned: ['scoring'], // scoring keeps its own roster (who sits which shift)
   KeyRevised: ['scoring'], // the re-scoring process manager starts a process
   ShiftRescored: ['scoring'], // the process manager moves on to normalisation
-  NormalisationCompleted: [], // results will subscribe (to come)
+  NormalisationCompleted: ['results'], // results imports the version's marks snapshot
+  CandidatesRegistered: ['results'], // names, dates of birth and roll numbers for merit and lookups
+  ResultPublished: [], // departments and notifications will subscribe (to come)
 };
 
 export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {
