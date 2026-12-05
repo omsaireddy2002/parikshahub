@@ -39,11 +39,21 @@ export class Client {
     readonly traceId: string,
   ) {}
 
-  async call(method: string, url: string, body?: unknown, opts: { timeoutMs?: number; headers?: Record<string, string> } = {}): Promise<HttpResult> {
+  /**
+   * The runner is trusted tooling: it sends the internal token on every call
+   * (acting as role INTERNAL), except calls made `asPublic` to test what an
+   * anonymous visitor gets.
+   */
+  async call(method: string, url: string, body?: unknown, opts: { timeoutMs?: number; headers?: Record<string, string>; asPublic?: boolean } = {}): Promise<HttpResult> {
     try {
       const res = await fetch(url, {
         method,
-        headers: { 'content-type': 'application/json', 'x-trace-id': this.traceId, ...opts.headers },
+        headers: {
+          'content-type': 'application/json',
+          'x-trace-id': this.traceId,
+          ...(opts.asPublic ? {} : { 'x-internal-token': this.urls.internalToken }),
+          ...opts.headers,
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
       });
@@ -87,7 +97,7 @@ export class Client {
   async putPhoto(applicantId: string, png: Buffer): Promise<HttpResult> {
     const res = await fetch(`${this.urls.allocation}/applications/${applicantId}/photo`, {
       method: 'PUT',
-      headers: { 'content-type': 'image/png', 'x-trace-id': this.traceId },
+      headers: { 'content-type': 'image/png', 'x-trace-id': this.traceId, 'x-internal-token': this.urls.internalToken },
       body: png,
       signal: AbortSignal.timeout(10_000),
     });
@@ -181,8 +191,13 @@ export class Client {
   resultsSample(n: number) {
     return this.internal('GET', `${this.urls.results}/internal/results/sample?n=${n}`);
   }
+  /** As trusted tooling (internal token: exempt from rate limits, which would otherwise stop a burst from one IP). */
   lookupResult(rollNumber: string, dateOfBirth: string) {
-    return this.call('POST', `${this.urls.results}/results/lookup`, { rollNumber, dateOfBirth });
+    return this.call('POST', `${this.urls.results}/results/lookup`, { rollNumber, dateOfBirth }, { headers: { 'x-internal-token': this.urls.internalToken } });
+  }
+  /** As the public would: no token, so rate limits apply. */
+  lookupResultPublic(rollNumber: string, dateOfBirth: string) {
+    return this.call('POST', `${this.urls.results}/results/lookup`, { rollNumber, dateOfBirth }, { asPublic: true });
   }
   resultsInvariants() {
     return this.internal('GET', `${this.urls.results}/internal/invariants`, undefined, 10 * 60_000);

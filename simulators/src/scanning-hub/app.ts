@@ -30,10 +30,10 @@ export function createScanningHub(opts: { scoringUrl: string; internalToken: str
   const keyOf = (hubId: string, batchId: string) => `${hubId}/${batchId}`;
 
   /** Like a real hub on a poor network: retry a failed call a few times with back-off. */
-  async function scoring(method: string, path: string, body?: unknown, internal = false) {
+  async function scoring(method: string, path: string, body?: unknown, _internal = false) {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await scoringOnce(method, path, body, internal);
+        return await scoringOnce(method, path, body);
       } catch (err) {
         if (attempt >= 4) throw err;
         logger.warn('call to scoring failed; retrying', { method, path, attempt, err: (err as Error).message });
@@ -42,13 +42,14 @@ export function createScanningHub(opts: { scoringUrl: string; internalToken: str
     }
   }
 
-  async function scoringOnce(method: string, path: string, body?: unknown, internal = false) {
+  async function scoringOnce(method: string, path: string, body?: unknown) {
     const res = await fetch(`${opts.scoringUrl}${path}`, {
       method,
       headers: {
         'content-type': 'application/json',
         [TRACE_HEADER]: currentTraceId() ?? '',
-        ...(internal ? { 'x-internal-token': opts.internalToken } : {}),
+        // The hub is a machine client: it always authenticates with the internal token.
+        'x-internal-token': opts.internalToken,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),

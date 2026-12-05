@@ -23,8 +23,9 @@ export async function run(ctx: ScenarioContext): Promise<void> {
   const total = sheetCount(ctx);
 
   await client.resultsReset();
-  await prepareRoster(ctx, total);
-  await hubUploadRange(client, 'HUB-A', 'R', seed, 0, total, { unreadableRate: 0 });
+  // Upload a sheet for EVERY candidate on the roster (including demo candidates), so all get a result.
+  const roster = await prepareRoster(ctx, total);
+  await hubUploadRange(client, 'HUB-A', 'R', seed, 0, roster.size, { unreadableRate: 0 });
   const keys = await publishKeys(client, [1, 2, 3], 'FINAL', 'final key');
   const processes = await Promise.all(Object.values(keys).map((k) => waitProcess(client, k)));
   report.step('every sheet scored and normalised against FINAL keys', processes.every((p) => p.status === 'DONE'), processes.map((p) => p.status));
@@ -104,6 +105,14 @@ export async function run(ctx: ScenarioContext): Promise<void> {
     'I10 a wrong date of birth, or another candidate\'s roll number, gets exactly the same answer as an unknown roll number (nothing revealed)',
     unknown.status === 404 && same(wrongDob) && same(othersRoll),
     { wrongDob: wrongDob.body, othersRoll: othersRoll.body, unknown: unknown.body },
+  );
+  // Guessing a date of birth is rate limited: after 10 wrong tries the roll number is locked for 15 minutes.
+  const guesses = [];
+  for (let i = 0; i < 11; i++) guesses.push((await client.lookupResultPublic(other.rollNumber, `1900-01-${String(i + 1).padStart(2, '0')}`)).status);
+  report.step(
+    `guessing a date of birth is stopped: 10 wrong tries answer 404, the 11th 429 (${guesses.join(',')})`,
+    guesses.slice(0, 10).every((s) => s === 404) && guesses[10] === 429,
+    guesses,
   );
   const mine = await client.lookupResult(me.rollNumber, me.dateOfBirth);
   report.step('a correct lookup returns only that candidate\'s own result', mine.body?.rollNumber === me.rollNumber && !('applicantId' in (mine.body ?? {})), mine.body);
