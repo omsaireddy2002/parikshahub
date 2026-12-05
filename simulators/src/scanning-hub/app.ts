@@ -29,7 +29,20 @@ export function createScanningHub(opts: { scoringUrl: string; internalToken: str
   const batches = new Map<string, BatchDef>();
   const keyOf = (hubId: string, batchId: string) => `${hubId}/${batchId}`;
 
+  /** Like a real hub on a poor network: retry a failed call a few times with back-off. */
   async function scoring(method: string, path: string, body?: unknown, internal = false) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await scoringOnce(method, path, body, internal);
+      } catch (err) {
+        if (attempt >= 4) throw err;
+        logger.warn('call to scoring failed; retrying', { method, path, attempt, err: (err as Error).message });
+        await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+      }
+    }
+  }
+
+  async function scoringOnce(method: string, path: string, body?: unknown, internal = false) {
     const res = await fetch(`${opts.scoringUrl}${path}`, {
       method,
       headers: {
