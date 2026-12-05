@@ -1,4 +1,13 @@
-import { EVENT_TYPES, createEvent, logger, now, writeOutbox, type AllocationCompletedV1 } from '@pariksha/shared';
+import {
+  EVENT_TYPES,
+  createEvent,
+  logger,
+  now,
+  writeOutbox,
+  writeOutboxMany,
+  type AllocationCompletedV1,
+  type SeatsAssignedV1,
+} from '@pariksha/shared';
 import type { Db, Tx } from '../db';
 import { allocate, inputHash, resultHash, type ApplicantInput, type CentreShiftInput, type Placement } from './algorithm';
 
@@ -18,6 +27,8 @@ import { allocate, inputHash, resultHash, type ApplicantInput, type CentreShiftI
 const ALLOCATION_LOCK = 'parikshahub:allocation-run';
 const INSERT_CHUNK = 10_000;
 const READ_PAGE = 50_000;
+/** Seats per SeatsAssigned event: 9 lakh seats = 900 events of about 70 KB. */
+const SEATS_PER_EVENT = 1_000;
 
 /** Thrown when the run cannot succeed on this data (retrying will not help). */
 export class AllocationFailed extends Error {
@@ -204,6 +215,28 @@ export async function executeRun(db: Db, runId: string, opts: RunOptions = {}): 
           completedAt: completedAt.toISOString(),
         };
         await writeOutbox(tx, createEvent({ type: EVENT_TYPES.AllocationCompleted, version: 1, producer: 'allocation', payload }));
+
+        // The roster for other services (scoring needs each candidate's shift), in
+        // the same transaction: it exists if and only if this run became ACTIVE.
+        const sorted = [...result.placements].sort((a, b) => (a.applicantId < b.applicantId ? -1 : a.applicantId > b.applicantId ? 1 : 0));
+        const batchCount = Math.ceil(sorted.length / SEATS_PER_EVENT);
+        const seatEvents = Array.from({ length: batchCount }, (_, batchNo) =>
+          createEvent<SeatsAssignedV1>({
+            type: EVENT_TYPES.SeatsAssigned,
+            version: 1,
+            producer: 'allocation',
+            payload: {
+              runId,
+              runCompletedAt: completedAt.toISOString(),
+              batchNo,
+              batchCount,
+              assignments: sorted
+                .slice(batchNo * SEATS_PER_EVENT, (batchNo + 1) * SEATS_PER_EVENT)
+                .map((p) => [p.applicantId, p.centreId, p.shift, p.seatNumber] as [string, string, number, number]),
+            },
+          }),
+        );
+        for (let i = 0; i < seatEvents.length; i += 100) await writeOutboxMany(tx, seatEvents.slice(i, i + 100));
         logger.info('allocation completed', { runId, resultHash: outHash, ms: Date.now() - started });
       },
       { timeout: 30 * 60_000, maxWait: 60_000 },
