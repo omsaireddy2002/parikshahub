@@ -73,7 +73,10 @@ export async function batchStatus(db: Db, hubId: string, batchId: string) {
     SELECT m.sheet_id,
            CASE WHEN s.sheet_id IS NULL THEN 'missing'
                 WHEN s.content_hash = m.content_hash THEN 'received'
-                ELSE 'conflict' END AS state
+                -- Same id, different content: only "conflict" once that content was actually
+                -- received and flagged; until then it is missing, so the hub still sends it.
+                WHEN EXISTS (SELECT 1 FROM sheet_conflicts c WHERE c.sheet_id = m.sheet_id AND c.new_hash = m.content_hash) THEN 'conflict'
+                ELSE 'missing' END AS state
       FROM manifest_items m LEFT JOIN sheets s ON s.sheet_id = m.sheet_id
      WHERE m.hub_id = ${hubId} AND m.batch_id = ${batchId}`;
   const missing = rows.filter((r) => r.state === 'missing').map((r) => r.sheet_id).sort();

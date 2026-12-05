@@ -139,6 +139,21 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
         res.json({ marks });
       });
 
+      /** Counts for the scenario runner: sheets by status, conflicts, scores per key version. */
+      app.get('/internal/scan/summary', requireInternalToken, async (_req, res) => {
+        const [byStatus, conflicts, batches, perKey] = await Promise.all([
+          db.sheet.groupBy({ by: ['status'], _count: true }),
+          db.sheetConflict.count(),
+          db.scanBatch.count(),
+          db.$queryRaw<{ key_version_id: string; shift: number; version: number; scores: number }[]>`
+            SELECT k.id::text AS key_version_id, k.shift, k.version, count(x.id)::int AS scores
+              FROM answer_key_versions k LEFT JOIN scores x ON x.key_version_id = k.id
+             GROUP BY k.id, k.shift, k.version ORDER BY k.shift, k.version`,
+        ]);
+        const sheets = Object.fromEntries(byStatus.map((r) => [r.status, r._count]));
+        res.json({ sheets, totalSheets: byStatus.reduce((n, r) => n + r._count, 0), conflicts, batches, scoresPerKey: perKey });
+      });
+
       app.get('/internal/invariants', requireInternalToken, async (req, res) => {
         const checks = await checkScoringInvariants(db, storage, { checkObjects: req.query.checkObjects === 'true' });
         res.json({ service: 'scoring', passed: checks.every((c) => c.passed), checks });

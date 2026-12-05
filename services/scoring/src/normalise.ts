@@ -49,7 +49,7 @@ export function meanAndPopulationSd(values: number[]): { mean: number; sd: numbe
 export function toHundredthsHalfAwayFromZero(x: number): number {
   const scaled = Math.abs(x) * 100;
   const rounded = Math.floor(scaled + 0.5 + 1e-9);
-  return x < 0 ? -rounded : rounded;
+  return x < 0 && rounded !== 0 ? -rounded : rounded; // never -0
 }
 
 export function normalise(inputs: MarkInput[]): NormalisationResult {

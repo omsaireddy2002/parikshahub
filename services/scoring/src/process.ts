@@ -152,6 +152,11 @@ export async function runNormalisation(db: Db, processId: string): Promise<'done
   return db.$transaction(
     async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('parikshahub:normalisation'))`;
+      // Re-check under the lock: another worker's normalisation may have just
+      // finished this process while we waited (without this, two jobs racing
+      // produced two identical versions).
+      const current = await tx.rescoreProcess.findUnique({ where: { id: processId }, select: { status: true } });
+      if (current?.status !== 'NORMALISING') return 'skipped' as const;
       const shifts = (await tx.$queryRaw<{ shift: number }[]>`SELECT DISTINCT shift FROM sheets WHERE status = 'SCORABLE' AND shift IS NOT NULL ORDER BY shift`).map((r) => r.shift);
       const keys = new Map<number, AnswerKeyVersion>();
       for (const shift of shifts) {
@@ -230,9 +235,18 @@ export async function failProcess(db: Db, processId: string, step: string, reaso
  */
 export async function sweepProcesses(db: Db, queues: ScoringQueues) {
   const open = await db.rescoreProcess.findMany({ where: { status: { in: ['RESCORING', 'NORMALISING'] } } });
+  // Chunk jobs still queued or running, per process. A sweep is only for
+  // stragglers AFTER the chunks are done: sweeping earlier would race the
+  // chunks and do the whole shift in one big transaction (seen in Scenario 11).
+  const busy = new Set(
+    (await queues.rescore.getJobs(['waiting', 'active', 'delayed', 'prioritized', 'paused']))
+      .filter((j) => j && !j.data.sweep)
+      .map((j) => j.data.processId),
+  );
   for (const p of open) {
     if (p.status === 'RESCORING') {
       if (await checkRescoreComplete(db, p.id)) continue;
+      if (busy.has(p.id)) continue;
       const bucket = Math.floor(Date.now() / 60_000); // at most one sweep job per process per minute
       await queues.rescore.add('rescore', { processId: p.id, chunkNo: -1, sweep: true, traceId: `sweep-${p.id}` }, { jobId: `rescore-${p.id}-sweep-${bucket}` });
     } else {

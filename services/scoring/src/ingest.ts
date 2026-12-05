@@ -60,17 +60,18 @@ export async function ingestSheet(db: Db, deps: { storage: SheetStorage; queues:
   }
 
   const key = await latestKey(db, shift!);
-  await db.$transaction(async (tx) => {
+  return db.$transaction(async (tx) => {
     const { count } = await tx.sheet.updateMany({
       where: { sheetId, status: 'RECEIVED' },
       data: { status: 'SCORABLE', applicantId, shift, responses, ingestedAt: now() },
     });
-    if (count === 0 || !key) return;
+    if (count === 0) return 'skipped';
+    if (!key) return 'scorable'; // no key for the shift yet: its first key's process will score it
     const s = scoreSheet(responses!, keyEntries(key));
     await tx.$executeRaw`
       INSERT INTO scores (sheet_id, key_version_id, applicant_id, shift, image_key, quarters, correct, wrong, blank, scored_at)
       VALUES (${sheetId}, ${key.id}::uuid, ${applicantId}::uuid, ${shift}, ${sheet.imageKey}, ${s.quarters}, ${s.correct}, ${s.wrong}, ${s.blank}, ${now()})
       ON CONFLICT (sheet_id, key_version_id) DO NOTHING`;
+    return 'scored';
   });
-  return 'scored';
 }
