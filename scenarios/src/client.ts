@@ -70,7 +70,10 @@ export class Client {
     return this.call('GET', `${this.urls.allocation}/allocation/runs/${runId}`);
   }
   allocationInvariants() {
-    return this.call('GET', `${this.urls.allocation}/internal/invariants`, undefined, { headers: { 'x-internal-token': this.urls.internalToken } });
+    return this.call('GET', `${this.urls.allocation}/internal/invariants`, undefined, {
+      headers: { 'x-internal-token': this.urls.internalToken },
+      timeoutMs: 5 * 60_000, // full passes over up to 9 lakh rows
+    });
   }
 
   // ---- payments ----
@@ -87,7 +90,10 @@ export class Client {
     return this.call('POST', `${this.urls.payments}/admin/process-refunds`);
   }
   paymentsInvariants() {
-    return this.call('GET', `${this.urls.payments}/internal/invariants`, undefined, { headers: { 'x-internal-token': this.urls.internalToken } });
+    return this.call('GET', `${this.urls.payments}/internal/invariants`, undefined, {
+      headers: { 'x-internal-token': this.urls.internalToken },
+      timeoutMs: 5 * 60_000, // full passes over up to 9 lakh rows
+    });
   }
 
   // ---- shared test clock (any service's admin endpoint moves it for all) ----

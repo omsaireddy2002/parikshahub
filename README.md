@@ -42,6 +42,8 @@ platform, so this command starts it if it is not already up.
 ```sh
 docker compose run --rm scenarios list
 docker compose run --rm scenarios run 1 --seed 42
+docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
+docker compose run --rm scenarios run 2 --seed 42 --scale full   # allocation, 9,00,000 applicants
 ```
 
 The runner drives the system only through its HTTP endpoints, injects faults into the simulators,

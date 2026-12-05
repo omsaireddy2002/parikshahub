@@ -208,6 +208,9 @@ export async function executeRun(db: Db, runId: string, opts: RunOptions = {}): 
       },
       { timeout: 30 * 60_000, maxWait: 60_000 },
     );
+    // Fresh statistics after writing up to 9 lakh rows, so later queries
+    // (seat lookups, invariant checks) get sensible plans straight away.
+    await db.$executeRawUnsafe('ANALYZE seat_allocations');
     return 'completed';
   } catch (err) {
     if (!(err instanceof AllocationFailed)) throw err; // crash/DB error: let the queue retry

@@ -134,6 +134,8 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
     { timeout: 20 * 60_000 },
   );
 
+  await db.$executeRawUnsafe('ANALYZE applications');
+
   const capacity = centres.reduce((n, c) => n + c.seats, 0) * 3;
   const summary = { seed: opts.seed, applicants: opts.applicants, centres: centreCount, totalSeats: capacity, ms: Date.now() - started };
   logger.info('allocation demo data generated', summary);

@@ -107,6 +107,6 @@ describe('allocation run (database)', () => {
     expect(await failedChecks()).toEqual([]);
     const row = await prisma.seatAllocation.findFirstOrThrow({ where: { runId } });
     await prisma.seatAllocation.delete({ where: { runId_applicantId: { runId, applicantId: row.applicantId } } });
-    expect((await failedChecks()).map((c) => c.name)).toEqual(['I3 every candidate eligible at the snapshot holds a seat']);
+    expect((await failedChecks()).map((c) => c.name)).toEqual(['I3 every candidate in the run snapshot holds a seat (seats = eligible count)']);
   });
 });

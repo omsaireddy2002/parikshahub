@@ -75,6 +75,30 @@ even a different event for the same applicant cannot create a second fee.
 once (`PAID` and `WAIVED` are final states), so this event is emitted at most once per applicant.
 Consumer rule: conditional update `WHERE status = 'SUBMITTED'`, so a late or repeated event is a no-op.
 
+### AllocationCompleted v1
+
+| | |
+|---|---|
+| Producer | allocation (in the same transaction that writes the run's seats and makes it ACTIVE) |
+| Consumers | none yet (admit cards and notifications will subscribe) |
+| Queue | none yet |
+
+```json
+{
+  "runId": "5b0e…-uuid",
+  "inputHash": "sha256 of the snapshot",
+  "resultHash": "sha256 of sorted (applicantId, centreId, shift, seatNumber)",
+  "eligibleCount": 900000,
+  "allocatedCount": 900000,
+  "outsidePreferenceCount": 0,
+  "accessibilityCount": 22512,
+  "completedAt": "2026-12-05T11:00:00.000Z"
+}
+```
+
+The seats themselves are not in the event (9 lakh rows); consumers read them from allocation's API.
+Two runs on the same data carry the same `inputHash` and `resultHash`.
+
 ### system.ping v1
 
 Smoke test of the event path (`POST /dev/ping`, dev only). Producer: any service. Consumers: all.
@@ -88,6 +112,7 @@ Payload: `{}`.
 | `allocation.events` | outbox relays | allocation-worker | events for allocation | 4 |
 | `scoring.events` | outbox relays | scoring-worker | events for scoring | 4 |
 | `payments.maintenance` | BullMQ job schedulers | payments-worker | `reconcile` every 30s, `refunds` every 10s | 1 |
+| `allocation.runs` | allocation API (`POST /allocation/runs`) | allocation-worker | `allocate` `{ runId }`, priority BULK, jobId = runId | 1 (plus a DB advisory lock across workers) |
 
 Every queue has the same defaults (`packages/shared/src/queues.ts`):
 
@@ -102,9 +127,14 @@ Every queue has the same defaults (`packages/shared/src/queues.ts`):
 
 Job schedulers produce one job per interval however many worker copies run.
 
+`allocation.runs` overrides two defaults for long jobs: `lockDuration` 60s (renewed while the worker
+lives; a killed worker's job is re-queued once the lock expires) and `maxStalledCount` 5. A run whose
+data cannot be allocated fails with `UnrecoverableError` (no retries: the answer would be the same)
+and goes to the DLQ; its report is stored on the run.
+
 ## Dead-letter queues
 
-`payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`.
+`payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`, `allocation.runs.dlq`.
 Each entry: `{ queue, jobId, name, data, failedReason }`.
 
 ## Versioning
