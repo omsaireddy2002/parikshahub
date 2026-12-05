@@ -1,0 +1,191 @@
+# ParikshaHub local platform. From a fresh clone:  docker compose up --build
+#
+# Scale a worker:      docker compose up -d --scale scoring-worker=3
+# Kill one component:  docker compose kill payments-worker   (then: docker compose start payments-worker)
+# Run the tests:       docker compose run --rm tests
+
+name: parikshahub
+
+# Every Node process runs from the same image; only the command differs.
+x-app: &app
+  build:
+    context: .
+    target: app
+  image: parikshahub-app:local
+  restart: unless-stopped
+
+x-app-env: &app-env
+  REDIS_URL: redis://redis:6379
+  # Dev/demo only: enables the test clock and /dev/ping. Never set in production.
+  ENABLE_DEV_ROUTES: "true"
+
+x-service-health: &service-health
+  test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 10s
+
+x-infra-ready: &infra-ready
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+services:
+  # ---------- Infrastructure ----------
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    ports: ["5432:5432"]
+    healthcheck:
+      # -h 127.0.0.1: the temporary server used while init scripts run listens on
+      # the Unix socket only, so this passes only once the databases exist.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    # AOF so queued jobs survive a Redis restart; noeviction so Redis never
+    # silently drops queue data when memory is full (it refuses writes instead).
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # Official minio/minio images are no longer published on Docker Hub or quay.io;
+  # bitnamilegacy/minio is the same MinIO server, frozen at a 2025 release.
+  # MINIO_DEFAULT_BUCKETS creates the buckets on startup.
+  minio:
+    image: bitnamilegacy/minio:2025.4.22
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_DEFAULT_BUCKETS: answer-sheets,admit-cards
+    volumes:
+      - miniodata:/bitnami/minio/data
+    ports: ["9000:9000", "9001:9001"]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # ---------- Services (HTTP APIs; each also runs its outbox relay) ----------
+  payments:
+    <<: *app
+    working_dir: /repo/services/payments
+    command: ["npm", "start"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: payments
+      PORT: "3000"
+      DATABASE_URL: postgresql://payments_svc:payments_svc@postgres:5432/payments_db
+    ports: ["3001:3000"]
+    depends_on: *infra-ready
+    healthcheck: *service-health
+
+  allocation:
+    <<: *app
+    working_dir: /repo/services/allocation
+    command: ["npm", "start"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: allocation
+      PORT: "3000"
+      DATABASE_URL: postgresql://allocation_svc:allocation_svc@postgres:5432/allocation_db
+    ports: ["3002:3000"]
+    depends_on: *infra-ready
+    healthcheck: *service-health
+
+  scoring:
+    <<: *app
+    working_dir: /repo/services/scoring
+    command: ["npm", "start"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: scoring
+      PORT: "3000"
+      DATABASE_URL: postgresql://scoring_svc:scoring_svc@postgres:5432/scoring_db
+    ports: ["3003:3000"]
+    depends_on: *infra-ready
+    healthcheck: *service-health
+
+  # ---------- Workers (separate processes, scale independently) ----------
+  # Each waits for its service to be healthy, i.e. for migrations to have run.
+  payments-worker:
+    <<: *app
+    working_dir: /repo/services/payments
+    command: ["npm", "run", "start:worker"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: payments-worker
+      DATABASE_URL: postgresql://payments_svc:payments_svc@postgres:5432/payments_db
+    depends_on:
+      payments:
+        condition: service_healthy
+
+  allocation-worker:
+    <<: *app
+    working_dir: /repo/services/allocation
+    command: ["npm", "run", "start:worker"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: allocation-worker
+      DATABASE_URL: postgresql://allocation_svc:allocation_svc@postgres:5432/allocation_db
+    depends_on:
+      allocation:
+        condition: service_healthy
+
+  scoring-worker:
+    <<: *app
+    working_dir: /repo/services/scoring
+    command: ["npm", "run", "start:worker"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: scoring-worker
+      DATABASE_URL: postgresql://scoring_svc:scoring_svc@postgres:5432/scoring_db
+    depends_on:
+      scoring:
+        condition: service_healthy
+
+  # ---------- Web UI ----------
+  web:
+    build:
+      context: .
+      target: web
+    image: parikshahub-web:local
+    restart: unless-stopped
+    ports: ["8080:80"]
+
+  # ---------- Tests (not started by `up`; run with: docker compose run --rm tests) ----------
+  tests:
+    <<: *app
+    profiles: ["test"]
+    restart: "no"
+    working_dir: /repo
+    command: ["sh", "-c", "npm run migrate:deploy -w @pariksha/payments && npx vitest run"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: tests
+      # Tests run against their own database, migrated with the payments schema
+      # (every service schema has the same outbox/processed_events tables).
+      DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db
+    depends_on: *infra-ready
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
