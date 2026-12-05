@@ -1,0 +1,93 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub API
+  version: 0.1.0
+  description: Public, admin and department endpoints. Business endpoints are added as features are built.
+servers:
+  - url: http://localhost:3001
+    description: payments
+  - url: http://localhost:3002
+    description: allocation
+  - url: http://localhost:3003
+    description: scoring
+tags:
+  - name: Operations
+  - name: Dev only
+    description: Mounted only when ENABLE_DEV_ROUTES=true.
+paths:
+  /health:
+    get:
+      tags: [Operations]
+      summary: Checks this service's own database and Redis
+      responses:
+        '200':
+          description: All dependencies reachable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503':
+          description: At least one dependency is down
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+  /admin/clock:
+    get:
+      tags: [Dev only]
+      summary: Current controllable time
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Clock' } } } }
+    post:
+      tags: [Dev only]
+      summary: Move the clock for every process (to an instant, or by an offset)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                now: { type: string, format: date-time }
+                offsetMs: { type: integer }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Clock' } } } }
+        '400': { description: Neither now nor offsetMs given }
+    delete:
+      tags: [Dev only]
+      summary: Return to real time
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Clock' } } } }
+  /dev/ping:
+    post:
+      tags: [Dev only]
+      summary: Emit a system.ping event through the outbox (smoke test of the event path)
+      responses:
+        '202':
+          description: Event written to the outbox
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  eventId: { type: string, format: uuid }
+                  traceId: { type: string }
+components:
+  parameters:
+    TraceId:
+      name: x-trace-id
+      in: header
+      required: false
+      description: Optional. Reused if sent, otherwise generated; always echoed in the response.
+      schema: { type: string }
+  schemas:
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        service: { type: string }
+        db: { type: string, enum: [ok, down] }
+        redis: { type: string, enum: [ok, down] }
+    Clock:
+      type: object
+      properties:
+        now: { type: string, format: date-time }
+        offsetMs: { type: integer }
