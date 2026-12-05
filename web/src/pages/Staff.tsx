@@ -27,7 +27,7 @@ export function SubjectExpert() {
       >
         <Show l={keys}>
           {(ks: any[]) => {
-            if (ks.length === 0) return <p className="muted">No key published for shift {shift} yet.</p>;
+            if (ks.length === 0) return <p className="empty">No key published for shift {shift} yet.</p>;
             const latest = ks[ks.length - 1];
             return (
               <>
@@ -140,7 +140,7 @@ export function Finance() {
             </Section>
             <Section title="Refunds">
               {o.refunds.length === 0 ? (
-                <p className="muted">No refunds.</p>
+                <p className="empty">No refunds.</p>
               ) : (
                 <table>
                   <thead><tr><th>Gateway transaction</th><th>Amount</th><th>Status</th><th>Reason</th><th>Attempts</th></tr></thead>
@@ -178,7 +178,7 @@ export function Scanning() {
         <Show l={alerts}>
           {(as: any[]) =>
             as.length === 0 ? (
-              <p className="muted">No alerts.</p>
+              <p className="empty">No alerts.</p>
             ) : (
               <table>
                 <thead><tr><th>Raised</th><th>Type</th><th>Message</th><th>Trace ID</th></tr></thead>
@@ -201,7 +201,7 @@ export function Scanning() {
         <Show l={batches}>
           {(bs: any[]) =>
             bs.length === 0 ? (
-              <p className="muted">No batches yet.</p>
+              <p className="empty">No batches yet.</p>
             ) : (
               <table>
                 <thead><tr><th>Hub</th><th>Batch</th><th>Sheets</th><th>Received</th><th>Missing</th><th>Created</th><th /></tr></thead>
@@ -253,7 +253,7 @@ export function Scanning() {
                   ))}
                 </tbody>
               </table>
-              {r.sheets.length === 0 && <p className="muted">Nothing waiting.</p>}
+              {r.sheets.length === 0 && <p className="empty">Nothing waiting.</p>}
               <p className="muted">Barcode conflicts flagged: {r.conflicts.length}</p>
             </>
           )}
@@ -277,7 +277,7 @@ export function Helpdesk() {
         </form>
       </Section>
       {query && (
-        <Show l={app} empty={(s, e) => <Section title="Candidate"><p className="muted">{s === 404 ? 'No candidate with that roll number.' : e}</p></Section>}>
+        <Show l={app} empty={(s, e) => <Section title="Candidate"><p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No candidate with that roll number.' : e}</p></Section>}>
           {(a) => a && <HelpdeskCandidate a={a} />}
         </Show>
       )}
@@ -295,12 +295,12 @@ function HelpdeskCandidate({ a }: { a: any }) {
         <KV rows={[['Application', <Badge value={a.status} />], ['Fee waiver', a.feeWaiver ? 'yes' : 'no'], ['Date of birth', a.dateOfBirth]]} />
       </Section>
       <Section title="Fee">
-        <Show l={fee} empty={(s, e) => <p className="muted">{s === 404 ? 'No fee record yet.' : e}</p>}>
+        <Show l={fee} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No fee record yet.' : e}</p>}>
           {(f) => <KV rows={[['Status', <Badge value={f.status} />], ['Orders', f.orders.map((o: any) => o.status).join(', ') || '—'], ['Refunds', f.refunds.length]]} />}
         </Show>
       </Section>
       <Section title="Where is the admit card?">
-        <Show l={card} empty={(s, e) => <p className="muted">{s === 404 ? 'No admit card issued yet (no seat allocated).' : e}</p>}>
+        <Show l={card} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No admit card issued yet (no seat allocated).' : e}</p>}>
           {(c) => (
             <p>
               <Badge value={c.status} /> version {c.version}
@@ -312,7 +312,7 @@ function HelpdeskCandidate({ a }: { a: any }) {
         </Show>
       </Section>
       <Section title="Why did the marks change?">
-        <Show l={marks} empty={(s, e) => <p className="muted">{s === 404 ? 'No scored sheet for this candidate.' : e}</p>}>{(m) => <WhyChanged marks={m} />}</Show>
+        <Show l={marks} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No scored sheet for this candidate.' : e}</p>}>{(m) => <WhyChanged marks={m} />}</Show>
       </Section>
     </>
   );
@@ -323,7 +323,7 @@ export function Department() {
   const pub = useLoad(() => api('/results/publications/current'), [], 10000);
   return (
     <Section title="Published results">
-      <Show l={pub} empty={(s, e) => <p className="muted">{s === 404 ? 'Nothing published yet.' : e}</p>}>
+      <Show l={pub} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'Nothing published yet.' : e}</p>}>
         {(p) => (
           <table>
             <thead><tr><th>Revision</th><th>Status</th><th>Live from</th><th>Reason</th><th>Candidates</th></tr></thead>

@@ -12,7 +12,7 @@ export function Controller() {
         <Show l={runs}>
           {(rs: any[]) =>
             rs.length === 0 ? (
-              <p className="muted">No runs yet.</p>
+              <p className="empty">No runs yet.</p>
             ) : (
               <table>
                 <thead>
@@ -38,7 +38,7 @@ export function Controller() {
       </Section>
 
       <Section title="Admit card generation">
-        <Show l={progress} empty={(s, e) => <p className="muted">{s === 404 ? 'No admit card batch yet (cards are created when an allocation run becomes active).' : e}</p>}>
+        <Show l={progress} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No admit card batch yet (cards are created when an allocation run becomes active).' : e}</p>}>
           {(p) => (
             <KV
               rows={[
@@ -67,7 +67,7 @@ function Publication() {
   const [reason, setReason] = useState('');
   return (
     <Section title="Result publication">
-      <Show l={norm} empty={(s, e) => <p className="muted">{s === 404 ? 'No normalisation version yet (publish FINAL keys first).' : e}</p>}>
+      <Show l={norm} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No normalisation version yet (publish FINAL keys first).' : e}</p>}>
         {(n) => <p className="muted">Latest normalisation: version {n.version} ({n.overallN} candidates, {n.reviewPending} in review), id <code>{n.id}</code></p>}
       </Show>
       <Show l={pub} empty={(s, e) => (s === 404 ? <ScheduleForm normId={norm.data?.id} value={announcedAt} onChange={setAnnouncedAt} onDone={pub.reload} /> : <p className="error">{e}</p>)}>

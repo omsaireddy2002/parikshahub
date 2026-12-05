@@ -31,7 +31,7 @@ export function Candidate({ session }: { session: Session }) {
       </Section>
 
       <Section title="Exam fee">
-        <Show l={fee} empty={(s, e) => <p className="muted">{s === 404 ? 'Your fee record is being created; refresh in a moment.' : `Error: ${e}`}</p>}>
+        <Show l={fee} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'Your fee record is being created; refresh in a moment.' : `Error: ${e}`}</p>}>
           {(f) => (
             <>
               <KV rows={[['Amount', rupees(f.amountPaise)], ['Status', <Badge value={f.status} />], ['Paid at', f.settledAt ? new Date(f.settledAt).toLocaleString() : null]]} />
@@ -43,7 +43,7 @@ export function Candidate({ session }: { session: Session }) {
       </Section>
 
       <Section title="Seat and admit card">
-        <Show l={seat} empty={(s, e) => <p className="muted">{s === 404 ? 'No seat yet: seats are allocated after fees close.' : `Error: ${e}`}</p>}>
+        <Show l={seat} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No seat yet: seats are allocated after fees close.' : `Error: ${e}`}</p>}>
           {(s) => (
             <KV
               rows={[
@@ -57,7 +57,7 @@ export function Candidate({ session }: { session: Session }) {
           )}
         </Show>
         <h2 style={{ marginTop: 12 }}>Admit card</h2>
-        <Show l={card} empty={(s, e) => <p className="muted">{s === 404 ? 'Not issued yet.' : `Error: ${e}`}</p>}>
+        <Show l={card} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No admit card yet – it will appear after seat allocation.' : `Error: ${e}`}</p>}>
           {(c) =>
             c.status === 'GENERATED' ? (
               <p>

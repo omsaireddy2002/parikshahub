@@ -58,17 +58,18 @@ export function Section({ title, children, actions }: { title: string; children:
 export function Show<T>({ l, children, empty }: { l: Loadable<T>; children: (data: T) => ReactNode; empty?: (status: number | null, error: string) => ReactNode }) {
   if (l.loading && l.data === null) return <p className="muted">Loading…</p>;
   if (l.error && l.data === null) return <>{empty ? empty(l.status, l.error) : <p className="error">Error: {l.error}</p>}</>;
-  if (l.data === null) return <p className="muted">Nothing to show.</p>;
+  if (l.data === null) return <p className="empty">Nothing to show yet.</p>;
   return <>{children(l.data)}</>;
 }
 
 /** A button that runs an async action, shows progress, and reports the outcome. */
-export function Action({ label, run, disabled, confirm }: { label: string; run: () => Promise<unknown>; disabled?: boolean; confirm?: string }) {
+export function Action({ label, run, disabled, confirm, secondary }: { label: string; run: () => Promise<unknown>; disabled?: boolean; confirm?: string; secondary?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   return (
     <span className="action">
       <button
+        className={secondary ? 'secondary' : undefined}
         disabled={busy || disabled}
         onClick={async () => {
           if (confirm && !window.confirm(confirm)) return;
@@ -106,14 +107,27 @@ export function KV({ rows }: { rows: [string, ReactNode][] }) {
 }
 
 export function Badge({ value }: { value: string }) {
-  const tone = /PASS|PAID|WAIVED|GENERATED|DONE|LIVE|BUILT|ok|ELIGIBLE|REFUNDED|COMPLETED/.test(value)
+  // Colour only: green = done, amber = waiting or in progress, red = failed, grey = anything else.
+  const tone = /PASS|PAID|WAIVED|GENERATED|DONE|LIVE|BUILT|ok|ELIGIBLE|REFUNDED|COMPLETED|DELIVERED|UPHELD|PUBLISHED/.test(value)
     ? 'good'
-    : /FAIL|FAILED|down|CORRUPT/.test(value)
+    : /FAIL|FAILED|down|CORRUPT|REJECTED|WITHDRAWN|missing/.test(value)
       ? 'bad'
-      : 'neutral';
+      : /PENDING|QUEUED|RUNNING|BUILDING|REVIEW|SUBMITTED|AWAITING|RESCORING|NORMALISING|REQUESTED|SENT|degraded|SUPERSEDED|CHANGED/.test(value)
+        ? 'warn'
+        : 'neutral';
   return <span className={`badge ${tone}`}>{value}</span>;
 }
 
 export function Json({ value }: { value: unknown }) {
   return <pre className="json">{JSON.stringify(value, null, 2)}</pre>;
+}
+
+/** "5 Dec 2026, 11:14 pm IST": unambiguous for Indian readers (5/12 could be read either way). */
+export function formatIST(iso: string | Date | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const parts = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }).formatToParts(d);
+  const p = (type: string) => parts.find((x) => x.type === type)?.value ?? '';
+  return `${p('day')} ${p('month')} ${p('year')}, ${p('hour')}:${p('minute')} ${p('dayPeriod').toLowerCase()} IST`;
 }

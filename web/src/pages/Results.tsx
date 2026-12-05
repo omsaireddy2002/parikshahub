@@ -1,30 +1,198 @@
 import { useState } from 'react';
-import { api } from '../api';
-import { Action, Badge, KV, Section, Show, useLoad } from '../ui';
+import { api, ApiError } from '../api';
+import { Action, Badge, formatIST, KV, Section, Show, useLoad } from '../ui';
+
+type Notice = { tone: 'info' | 'warn' | 'bad'; text: string };
+
+/** DD/MM/YYYY (as Indian users write it) -> YYYY-MM-DD (what the API has always received), or null if not a real date. */
+function toIsoDate(day: string, month: string, year: string): string | null {
+  const d = Number(day);
+  const m = Number(month);
+  const y = Number(year);
+  if (!Number.isInteger(d) || !Number.isInteger(m) || !/^\d{4}$/.test(year)) return null;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
+  return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+const minutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
+
+/** What to tell the candidate when the lookup does not return a result. */
+function noticeFor(err: unknown): Notice {
+  if (err instanceof ApiError && err.status === 404) {
+    return { tone: 'warn', text: "We couldn't find a result for these details. Please check your roll number and date of birth." };
+  }
+  if (err instanceof ApiError && err.status === 429) {
+    const body = (err.body ?? {}) as { retryAfterSeconds?: number; error?: string };
+    const wait = typeof body.retryAfterSeconds === 'number' ? body.retryAfterSeconds : null;
+    if (String(body.error ?? '').includes('roll number')) {
+      return { tone: 'bad', text: `Too many attempts for this roll number. Please try again after 15 minutes.${wait ? ` (About ${minutes(wait)} min remaining.)` : ''}` };
+    }
+    return { tone: 'bad', text: `Too many requests right now. Please try again${wait ? ` in about ${wait < 90 ? `${wait} seconds` : `${minutes(wait)} min`}` : ' shortly'}.` };
+  }
+  return { tone: 'bad', text: 'Something went wrong. Please try again in a minute.' };
+}
 
 /** Public result lookup (roll number + date of birth; no login). */
 export function PublicResults() {
   const [roll, setRoll] = useState('');
-  const [dob, setDob] = useState('');
-  const [query, setQuery] = useState<{ roll: string; dob: string } | null>(null);
+  const [day, setDay] = useState('');
+  const [month, setMonth] = useState('');
+  const [year, setYear] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [result, setResult] = useState<{ body: any; rollNumber: string; dateOfBirth: string } | null>(null);
+  const digits = (v: string, max: number) => v.replace(/\D/g, '').slice(0, max);
+
+  const reset = () => {
+    setRoll('');
+    setDay('');
+    setMonth('');
+    setYear('');
+    setNotice(null);
+    setResult(null);
+    window.setTimeout(() => document.getElementById('result-roll')?.focus(), 0);
+  };
+
+  if (result?.body.published) {
+    return <PublicResultCard r={result.body} rollNumber={result.rollNumber} dateOfBirth={result.dateOfBirth} onAgain={reset} />;
+  }
+
   return (
-    <>
-      <Section title="Look up a result">
+    <div className="lookup">
+      <section className="card lookup-card">
+        <h1>Check your result</h1>
+        <p className="muted">Enter your roll number and date of birth as printed on your admit card. No login needed.</p>
         <form
-          className="inline"
-          onSubmit={(e) => {
+          className="lookup-form"
+          onSubmit={async (e) => {
             e.preventDefault();
-            setQuery({ roll: roll.trim().toUpperCase(), dob });
+            const rollNumber = roll.trim().toUpperCase();
+            const dateOfBirth = toIsoDate(day, month, year);
+            if (!/^R\d{9}$/.test(rollNumber)) return setNotice({ tone: 'warn', text: 'A roll number is R followed by 9 digits, e.g. R100000001.' });
+            if (!dateOfBirth) return setNotice({ tone: 'warn', text: 'Please enter a valid date of birth (DD/MM/YYYY).' });
+            setBusy(true);
+            setNotice(null);
+            try {
+              const body = await api('/results/results/lookup', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null });
+              if (body.published) setResult({ body, rollNumber, dateOfBirth });
+              else
+                setNotice({
+                  tone: 'info',
+                  text: `Results are not published yet${body.announcedAt ? `; they will be published at ${new Date(body.announcedAt).toLocaleString('en-IN')}` : ''}.`,
+                });
+            } catch (err) {
+              setNotice(noticeFor(err));
+            } finally {
+              setBusy(false);
+            }
           }}
         >
-          <input placeholder="Roll number (R123456789)" value={roll} onChange={(e) => setRoll(e.target.value)} required pattern="[Rr][0-9]{9}" />
-          <input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
-          <button type="submit">Look up</button>
+          <div className="field">
+            <label htmlFor="result-roll">Roll number</label>
+            <input
+              id="result-roll"
+              value={roll}
+              onChange={(e) => setRoll(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+              placeholder="e.g. R100000001"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              maxLength={10}
+              required
+            />
+          </div>
+          <fieldset className="field dob">
+            <legend>Date of birth</legend>
+            <div className="dob-parts">
+              <label>
+                <span>Day</span>
+                <input inputMode="numeric" placeholder="DD" value={day} onChange={(e) => setDay(digits(e.target.value, 2))} maxLength={2} required aria-label="Day (DD)" />
+              </label>
+              <label>
+                <span>Month</span>
+                <input inputMode="numeric" placeholder="MM" value={month} onChange={(e) => setMonth(digits(e.target.value, 2))} maxLength={2} required aria-label="Month (MM)" />
+              </label>
+              <label className="year">
+                <span>Year</span>
+                <input inputMode="numeric" placeholder="YYYY" value={year} onChange={(e) => setYear(digits(e.target.value, 4))} maxLength={4} required aria-label="Year (YYYY)" />
+              </label>
+            </div>
+          </fieldset>
+          <button type="submit" className="big" disabled={busy} aria-busy={busy}>
+            {busy ? 'Checking…' : 'Check result'}
+          </button>
         </form>
-        <p className="muted">Repeated wrong attempts for a roll number are blocked for 15 minutes.</p>
-      </Section>
-      {query && <ResultCard key={`${query.roll}-${query.dob}`} rollNumber={query.roll} dateOfBirth={query.dob} />}
-    </>
+        <div aria-live="polite">{notice && <p className={`notice ${notice.tone}`} role={notice.tone === 'info' ? 'status' : 'alert'}>{notice.text}</p>}</div>
+        <p className="small-note">For your security, after several wrong attempts this roll number is paused for 15 minutes.</p>
+      </section>
+    </div>
+  );
+}
+
+/** A published result, from exactly the fields the lookup returned. */
+function PublicResultCard({ r, rollNumber, dateOfBirth, onAgain }: { r: any; rollNumber: string; dateOfBirth: string; onAgain: () => void }) {
+  const [why, setWhy] = useState<any>(null);
+  return (
+    <div className="lookup">
+      <section className="card result-card" aria-labelledby="result-name">
+        <div className="result-head">
+          <div>
+            <p className="muted result-label">Result</p>
+            <h1 id="result-name">{r.name}</h1>
+            <p className="muted">Roll number {r.rollNumber} · Shift {r.shift}</p>
+          </div>
+          <div className="result-badges">
+            <Badge value="PUBLISHED" />
+            {r.changedInThisRevision && <Badge value={`CHANGED IN REVISION ${r.revisionNo}`} />}
+          </div>
+        </div>
+        <div className="marks">
+          <div className="mark main">
+            <span className="mark-label">Normalised marks</span>
+            <span className="mark-value">{Number(r.normalisedMarks).toFixed(2)}</span>
+          </div>
+          <div className="mark">
+            <span className="mark-label">Raw marks</span>
+            <span className="mark-value">{r.rawMarks}</span>
+          </div>
+          <div className="mark">
+            <span className="mark-label">Rank</span>
+            <span className="mark-value">
+              {Number(r.rank).toLocaleString('en-IN')}
+              {r.totalCandidates ? <small> of {Number(r.totalCandidates).toLocaleString('en-IN')}</small> : null}
+            </span>
+          </div>
+        </div>
+        <KV
+          rows={[
+            ['Wrong answers', r.wrongAnswers],
+            ['Result revision', `Revision ${r.revisionNo}`],
+            ['Published', formatIST(r.liveSince)],
+          ]}
+        />
+        {why && <WhyChanged changes={why} />}
+        <div className="result-actions no-print">
+          <button type="button" className="big" onClick={onAgain}>
+            Check another result
+          </button>
+          <button type="button" className="secondary big" onClick={() => window.print()}>
+            Print
+          </button>
+          {(
+            <Action
+              label="Why did my marks change?"
+              secondary
+              run={async () => {
+                setWhy(await api('/results/results/changes', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null }));
+                return 'Loaded';
+              }}
+            />
+          )}
+        </div>
+        <p className="small-note print-only">Printed from ParikshaHub (Saptagiri State Recruitment Board, fictional) on {new Date().toLocaleString('en-IN')}.</p>
+      </section>
+    </div>
   );
 }
 
@@ -34,7 +202,7 @@ export function ResultCard({ rollNumber, dateOfBirth, applicantId }: { rollNumbe
   const [why, setWhy] = useState<any>(null);
   return (
     <Section title="Result">
-      <Show l={result} empty={(s, e) => <p className={s === 404 ? 'muted' : 'error'}>{s === 404 ? 'No result for these details.' : e}</p>}>
+      <Show l={result} empty={(s, e) => <p className={s === 404 ? 'empty' : 'error'}>{s === 404 ? 'No result for these details.' : e}</p>}>
         {(r) =>
           !r.published ? (
             <p className="muted">
@@ -57,9 +225,11 @@ export function ResultCard({ rollNumber, dateOfBirth, applicantId }: { rollNumbe
               <div className="row">
                 <Action
                   label="Why did my marks change?"
+                  secondary
                   run={async () => {
-                    const changes = await api('/results/results/changes', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null });
-                    const marks = applicantId ? await api(`/scoring/candidates/${applicantId}/marks-changes`).catch(() => null) : null;
+                    // Each part may be missing or fail on its own; show what we have and say what we don't.
+                    const changes = await api('/results/results/changes', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null }).catch((e: unknown) => ({ unavailable: e }));
+                    const marks = applicantId ? await api(`/scoring/candidates/${applicantId}/marks-changes`).catch((e: unknown) => ({ unavailable: e })) : null;
                     setWhy({ changes, marks });
                     return 'Loaded';
                   }}
@@ -74,10 +244,34 @@ export function ResultCard({ rollNumber, dateOfBirth, applicantId }: { rollNumbe
   );
 }
 
+/** A friendly sentence for a part of "why did my marks change" that could not be loaded. */
+function unavailableText(what: 'revisions' | 'marks', err: unknown): string {
+  const status = err instanceof ApiError ? err.status : null;
+  if (status === 404) {
+    return what === 'marks'
+      ? "Your marks haven't been published yet. This page will explain any change after results are announced."
+      : 'No result revisions to show yet. This page will explain any change after results are announced.';
+  }
+  if (status === 403 || status === 401) return 'You are not allowed to see this. Please sign in again with your own account.';
+  return 'This part could not be loaded right now. Please try again in a minute.';
+}
+
+/**
+ * "Why did my marks change": result revisions (results service) and answer key changes
+ * (scoring service). Either part may be missing, empty, not scored yet, or have failed:
+ * each is shown, or explained, on its own; nothing here may throw on missing data.
+ */
 export function WhyChanged({ changes, marks }: { changes?: any; marks?: any }) {
+  const revisions: any[] = Array.isArray(changes?.revisions) ? changes.revisions : [];
+  const keyNew = marks?.keyVersions?.new;
+  const questions: any[] = Array.isArray(marks?.questionsChanged) ? marks.questionsChanged : [];
   return (
     <>
-      {changes && (
+      {changes?.unavailable ? (
+        <p className="empty">{unavailableText('revisions', changes.unavailable)}</p>
+      ) : changes && revisions.length === 0 ? (
+        <p className="empty">No result revisions to show yet. This page will explain any change after results are announced.</p>
+      ) : changes && (
         <>
           <h2>Result revisions</h2>
           <table>
@@ -85,10 +279,10 @@ export function WhyChanged({ changes, marks }: { changes?: any; marks?: any }) {
               <tr><th>Revision</th><th>Live from</th><th>Reason</th><th>Raw</th><th>Normalised</th><th>Rank</th></tr>
             </thead>
             <tbody>
-              {changes.revisions.map((v: any) => (
+              {revisions.map((v: any) => (
                 <tr key={v.revisionNo}>
                   <td>{v.revisionNo}</td>
-                  <td>{new Date(v.liveFrom).toLocaleString()}</td>
+                  <td>{formatIST(v.liveFrom)}</td>
                   <td>{v.reason}</td>
                   <td>{v.result?.rawMarks}</td>
                   <td>{v.result?.normalisedMarks?.toFixed(2)}</td>
@@ -99,22 +293,27 @@ export function WhyChanged({ changes, marks }: { changes?: any; marks?: any }) {
           </table>
         </>
       )}
-      {marks && (
+      {marks?.unavailable ? (
+        <p className="empty">{unavailableText('marks', marks.unavailable)}</p>
+      ) : marks && !keyNew ? (
+        // e.g. { scores: [], message: 'not scored yet' }: the sheet exists but has no marks yet.
+        <p className="empty">Your marks haven't been published yet. This page will explain any change after results are announced.</p>
+      ) : marks && (
         <>
           <h2>Answer key changes that affected your marks</h2>
           <p className="muted">
-            Key version {marks.keyVersions.old?.version ?? '—'} → {marks.keyVersions.new.version}. Raw marks {marks.raw.old ?? '—'} → {marks.raw.new}
-            {marks.normalised.new && <> ; normalised {marks.normalised.old?.mark ?? '—'} → {marks.normalised.new.mark}</>}.
+            Key version {marks.keyVersions?.old?.version ?? '—'} → {keyNew.version ?? '—'}. Raw marks {marks.raw?.old ?? '—'} → {marks.raw?.new ?? '—'}
+            {marks.normalised?.new && <> ; normalised {marks.normalised?.old?.mark ?? '—'} → {marks.normalised.new.mark}</>}.
           </p>
-          {marks.questionsChanged.length === 0 ? (
-            <p className="muted">No answer key change affected your sheet.</p>
+          {questions.length === 0 ? (
+            <p className="empty">No answer key change affected your sheet.</p>
           ) : (
             <table>
               <thead>
                 <tr><th>Question</th><th>Old answer</th><th>New answer</th><th>You marked</th><th>Change</th></tr>
               </thead>
               <tbody>
-                {marks.questionsChanged.map((q: any) => (
+                {questions.map((q: any) => (
                   <tr key={q.question}>
                     <td>{q.question}</td>
                     <td>{Array.isArray(q.oldAccepted) ? q.oldAccepted.join(' or ') : q.oldAccepted}</td>

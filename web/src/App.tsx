@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { loadSession, saveSession, type Session } from './api';
+import { ErrorBoundary } from './ErrorBoundary';
 import { Candidate } from './pages/Candidate';
 import { Controller } from './pages/Controller';
 import { Health } from './pages/Health';
@@ -44,7 +45,7 @@ export function App() {
     return () => window.removeEventListener('session-expired', expired);
   }, []);
 
-  if (!session) return hash === 'results' ? <><Header session={null} hash={hash} onLogout={() => undefined} /><main><PublicResults /></main></> : <Login onLogin={setSession} />;
+  if (!session) return hash === 'results' ? <><Header session={null} hash={hash} onLogout={() => undefined} /><main><ErrorBoundary key="results"><PublicResults /></ErrorBoundary></main></> : <Login onLogin={setSession} />;
 
   const mine = Object.entries(PAGES).filter(([, p]) => p.roles.includes(session.user.role) || p.roles.includes('*'));
   const current = mine.find(([k]) => k === hash) ?? mine[0];
@@ -60,18 +61,23 @@ export function App() {
           window.location.hash = '';
         }}
       />
-      <main>{current[1].render(session)}</main>
+      <main>
+        <ErrorBoundary key={current[0]}>{current[1].render(session)}</ErrorBoundary>
+      </main>
     </>
   );
 }
 
 function Header({ session, hash, pages = [], onLogout }: { session: Session | null; hash: string; pages?: [string, { label: string }][]; onLogout: () => void }) {
   return (
-    <header>
-      <strong>ParikshaHub</strong>
-      <nav>
+    <header className="topbar">
+      <a className="brand" href="#/">
+        <span className="brand-mark" aria-hidden="true">P</span>
+        ParikshaHub
+      </a>
+      <nav aria-label="Pages">
         {pages.map(([k, p]) => (
-          <a key={k} href={`#/${k}`} className={k === hash ? 'active' : ''}>
+          <a key={k} href={`#/${k}`} className={k === hash ? 'active' : ''} aria-current={k === hash ? 'page' : undefined}>
             {p.label}
           </a>
         ))}
@@ -79,13 +85,12 @@ function Header({ session, hash, pages = [], onLogout }: { session: Session | nu
       <div className="who">
         {session ? (
           <>
-            <span>
-              {session.user.displayName} · <strong>{session.user.role}</strong>
-            </span>
+            <span className="who-name">{session.user.displayName}</span>
+            <span className="role-badge">{session.user.role.replace(/_/g, ' ')}</span>
             <button className="secondary" onClick={onLogout}>Sign out</button>
           </>
         ) : (
-          <a href="#/" style={{ color: '#fff' }}>Sign in</a>
+          <a className="signin" href="#/">Sign in</a>
         )}
       </div>
     </header>
