@@ -2,12 +2,14 @@
   "name": "@pariksha/simulators",
   "version": "0.1.0",
   "private": true,
-  "description": "Stand-ins for external parties (payment gateway now; SMS, WhatsApp, scanning hub, department later), with fault switches.",
+  "description": "Stand-ins for external parties (payment gateway, scanning hub, SMS and WhatsApp vendors, department endpoints), with fault switches.",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start:payment-gateway": "node dist/payment-gateway/server.js",
-    "start:scanning-hub": "node dist/scanning-hub/server.js"
+    "start:scanning-hub": "node dist/scanning-hub/server.js",
+    "start:messaging-vendor": "node dist/messaging-vendor/server.js",
+    "start:department": "node dist/department/server.js"
   },
   "dependencies": {
     "@pariksha/shared": "*",
