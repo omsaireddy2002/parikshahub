@@ -39,3 +39,119 @@ model ProcessedEvent {
   @@id([consumer, eventId])
   @@map("processed_events")
 }
+
+// ---------------------------------------------------------------------------
+// Fees. Invariant 1: an applicant is charged the exam fee at most once, and a
+// charge we did not keep is refunded exactly once.
+// ---------------------------------------------------------------------------
+
+/// PENDING -> PAID | FAILED, FAILED -> PENDING (retry) | PAID (late capture).
+/// WAIVED and PAID are final. Enforced in src/fee-state.ts.
+enum FeeStatus {
+  PENDING
+  PAID
+  FAILED
+  WAIVED
+}
+
+/// CREATING: we asked the gateway but have no answer yet (e.g. timeout).
+/// CREATED:  the gateway knows the order; the applicant can pay it.
+/// CAPTURED: money was taken. Final. FAILED -> CAPTURED is allowed because a
+///           capture can arrive after the gateway's status said "failed".
+enum OrderStatus {
+  CREATING
+  CREATED
+  CAPTURED
+  FAILED
+}
+
+enum RefundStatus {
+  REQUESTED
+  REFUNDED
+}
+
+/// One fee per applicant per purpose. The unique constraint is the first line
+/// of defence against double charging: there is only ever one thing to pay.
+model Fee {
+  id           String         @id @default(uuid()) @db.Uuid
+  applicantId  String         @map("applicant_id") @db.Uuid
+  purpose      String
+  amountPaise  Int            @map("amount_paise")
+  status       FeeStatus
+  /// The order whose capture we kept. Any other capture for this fee is refunded.
+  paidOrderId  String?        @map("paid_order_id") @db.Uuid
+  gatewayTxnId String?        @map("gateway_txn_id")
+  settledAt    DateTime?      @map("settled_at")
+  createdAt    DateTime       @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  orders       GatewayOrder[]
+  refunds      Refund[]
+
+  @@unique([applicantId, purpose])
+  @@map("fees")
+}
+
+/// One attempt to collect a fee through the gateway. `id` is our merchant
+/// order id, sent to the gateway, so we can ask about an order even when the
+/// create call timed out and we never learned the gateway's own id.
+model GatewayOrder {
+  id             String      @id @db.Uuid
+  feeId          String      @map("fee_id") @db.Uuid
+  fee            Fee         @relation(fields: [feeId], references: [id])
+  gatewayOrderId String?     @unique @map("gateway_order_id")
+  amountPaise    Int         @map("amount_paise")
+  status         OrderStatus
+  /// The gateway's transaction id for the capture. Unique: one capture is
+  /// applied to one order only, which makes it the callback idempotency key.
+  gatewayTxnId   String?     @unique @map("gateway_txn_id")
+  /// From the controllable clock, so reconciliation timeouts are testable.
+  createdAt      DateTime    @map("created_at")
+  capturedAt     DateTime?   @map("captured_at")
+  failedAt       DateTime?   @map("failed_at")
+  refunds        Refund[]
+
+  @@index([feeId])
+  @@index([status, createdAt])
+  @@map("gateway_orders")
+}
+
+/// A refund of a capture we did not keep. Unique per gateway transaction, so
+/// a charge can be refunded at most once however many times it is detected.
+/// `id` is also the idempotency key sent to the gateway's refund API, so a
+/// retried refund call never refunds twice.
+model Refund {
+  id              String       @id @default(uuid()) @db.Uuid
+  feeId           String       @map("fee_id") @db.Uuid
+  fee             Fee          @relation(fields: [feeId], references: [id])
+  orderId         String       @map("order_id") @db.Uuid
+  order           GatewayOrder @relation(fields: [orderId], references: [id])
+  gatewayTxnId    String       @unique @map("gateway_txn_id")
+  amountPaise     Int          @map("amount_paise")
+  reason          String
+  status          RefundStatus
+  gatewayRefundId String?      @map("gateway_refund_id")
+  attempts        Int          @default(0)
+  lastError       String?      @map("last_error")
+  createdAt       DateTime     @map("created_at")
+  refundedAt      DateTime?    @map("refunded_at")
+
+  @@index([status, createdAt])
+  @@map("refunds")
+}
+
+/// Every callback the gateway sent us, exactly as received, including ones
+/// with bad signatures and duplicates. Audit trail for Finance.
+model GatewayCallback {
+  id              BigInt   @id @default(autoincrement())
+  receivedAt      DateTime @default(now()) @map("received_at")
+  signatureValid  Boolean  @map("signature_valid")
+  eventType       String?  @map("event_type")
+  merchantOrderId String?  @map("merchant_order_id")
+  gatewayTxnId    String?  @map("gateway_txn_id")
+  rawBody         String   @map("raw_body")
+  /// What applying it did: settled, duplicate, refund_requested, ...
+  outcome         String?
+
+  @@index([merchantOrderId])
+  @@map("gateway_callbacks")
+}

@@ -1,0 +1,87 @@
+import type Redis from 'ioredis';
+import { createServiceApp, devRoutesEnabled, requireInternalToken, type RawBodyRequest } from '@pariksha/shared';
+import type { PaymentsConfig } from './config';
+import type { Db } from './db';
+import { UUID, feeView, handleGatewayCallback } from './fees';
+import type { GatewayClient } from './gateway';
+import { checkInvariants } from './invariants';
+import { pay } from './pay';
+import { processRefunds, reconcileStaleOrders } from './reconcile';
+
+export function createPaymentsApp(opts: { db: Db; redis: Redis; gateway: GatewayClient; config: PaymentsConfig }) {
+  const { db, gateway, config } = opts;
+
+  return createServiceApp({
+    service: 'payments',
+    db,
+    redis: opts.redis,
+    registerRoutes: (app) => {
+      /** Start (or resume) paying the exam fee. Safe to call repeatedly. */
+      app.post('/fees/:applicantId/pay', async (req, res) => {
+        if (!UUID.test(req.params.applicantId)) {
+          res.status(400).json({ error: 'invalid applicantId' });
+          return;
+        }
+        const result = await pay(db, gateway, config, req.params.applicantId);
+        switch (result.kind) {
+          case 'not_found':
+            // Usually: the application was just submitted and the event has not arrived yet.
+            res.status(404).json({ error: 'fee not found yet; retry shortly' });
+            return;
+          case 'settled':
+            res.json({ status: result.status });
+            return;
+          case 'awaiting_payment':
+            res.json({
+              status: 'AWAITING_PAYMENT',
+              merchantOrderId: result.merchantOrderId,
+              gatewayOrderId: result.gatewayOrderId,
+              reused: result.reused,
+            });
+            return;
+          case 'gateway_timeout':
+            res.status(504).json({ error: 'gateway timed out; retry and we will check the earlier order first', merchantOrderId: result.merchantOrderId });
+            return;
+          case 'gateway_unavailable':
+            res.status(503).json({ error: 'cannot confirm an earlier payment attempt; retry later' });
+            return;
+        }
+      });
+
+      app.get('/fees/:applicantId', async (req, res) => {
+        if (!UUID.test(req.params.applicantId)) {
+          res.status(400).json({ error: 'invalid applicantId' });
+          return;
+        }
+        const view = await feeView(db, req.params.applicantId);
+        if (!view) {
+          res.status(404).json({ error: 'not found' });
+          return;
+        }
+        res.json(view);
+      });
+
+      /** Called by the payment gateway. Signed with HMAC-SHA256 over the raw body. */
+      app.post('/gateway/callback', async (req, res) => {
+        const raw = (req as RawBodyRequest).rawBody?.toString('utf8') ?? '';
+        const { httpStatus, outcome } = await handleGatewayCallback(db, config, raw, req.header('x-gateway-signature'), req.body);
+        res.status(httpStatus).json({ outcome });
+      });
+
+      app.get('/internal/invariants', requireInternalToken, async (_req, res) => {
+        const checks = await checkInvariants(db);
+        res.json({ service: 'payments', passed: checks.every((c) => c.passed), checks });
+      });
+
+      if (devRoutesEnabled()) {
+        // Run one pass now instead of waiting for the worker's schedule.
+        app.post('/admin/reconcile', async (_req, res) => {
+          res.json(await reconcileStaleOrders(db, gateway, config.reconcileAfterMs));
+        });
+        app.post('/admin/process-refunds', async (_req, res) => {
+          res.json(await processRefunds(db, gateway));
+        });
+      }
+    },
+  });
+}
