@@ -1,0 +1,901 @@
+ParikshaHub: full run all
+Command: docker compose run --rm scenarios run all --seed 42 --applicants 3000
+Commit: 91fe5f3
+Started: 2026-12-05T17:29:09Z
+
+RESULT: ALL PASSED. 14 of 14 scenarios (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16), 680 of 680 checks, exit code 0.
+No failures to note. Duration: 13 min 41 s (17:29:09Z to 17:42:50Z). No code was changed for this run.
+The complete, unedited runner output follows; the per-scenario summary is at the end.
+
+ Container parikshahub-redis-1 Running 
+ Container parikshahub-payment-gateway-1 Running 
+ Container parikshahub-results-worker-1 Running 
+ Container parikshahub-scoring-1 Running 
+ Container parikshahub-notifications-1 Running 
+ Container parikshahub-whatsapp-vendor-1 Running 
+ Container parikshahub-payments-worker-1 Running 
+ Container parikshahub-notifications-worker-1 Running 
+ Container parikshahub-notifications-worker-2 Running 
+ Container parikshahub-department-sim-1 Running 
+ Container parikshahub-allocation-worker-1 Running 
+ Container parikshahub-demo-seed-1 Running 
+ Container parikshahub-postgres-1 Running 
+ Container parikshahub-sms-vendor-1 Running 
+ Container parikshahub-results-1 Running 
+ Container parikshahub-scoring-worker-1 Running 
+ Container parikshahub-scoring-worker-2 Running 
+ Container parikshahub-allocation-1 Running 
+ Container parikshahub-web-1 Running 
+ Container parikshahub-identity-1 Running 
+ Container parikshahub-minio-1 Running 
+ Container parikshahub-payments-1 Running 
+ Container parikshahub-scanning-hub-1 Running 
+ Container parikshahub-admit-card-worker-1 Running 
+ Container parikshahub-admit-card-worker-2 Running 
+ Container parikshahub-payment-gateway-1 Waiting 
+ Container parikshahub-postgres-1 Waiting 
+ Container parikshahub-redis-1 Waiting 
+ Container parikshahub-postgres-1 Waiting 
+ Container parikshahub-redis-1 Waiting 
+ Container parikshahub-postgres-1 Waiting 
+ Container parikshahub-redis-1 Waiting 
+ Container parikshahub-minio-1 Waiting 
+ Container parikshahub-redis-1 Waiting 
+ Container parikshahub-minio-1 Waiting 
+ Container parikshahub-minio-1 Waiting 
+ Container parikshahub-redis-1 Waiting 
+ Container parikshahub-postgres-1 Waiting 
+ Container parikshahub-postgres-1 Waiting 
+ Container parikshahub-postgres-1 Waiting 
+ Container parikshahub-redis-1 Waiting 
+ Container parikshahub-redis-1 Healthy 
+ Container parikshahub-redis-1 Healthy 
+ Container parikshahub-minio-1 Healthy 
+ Container parikshahub-minio-1 Healthy 
+ Container parikshahub-redis-1 Healthy 
+ Container parikshahub-redis-1 Healthy 
+ Container parikshahub-postgres-1 Healthy 
+ Container parikshahub-payment-gateway-1 Healthy 
+ Container parikshahub-postgres-1 Healthy 
+ Container parikshahub-postgres-1 Healthy 
+ Container parikshahub-redis-1 Healthy 
+ Container parikshahub-payments-1 Waiting 
+ Container parikshahub-postgres-1 Healthy 
+ Container parikshahub-notifications-1 Waiting 
+ Container parikshahub-postgres-1 Healthy 
+ Container parikshahub-allocation-1 Waiting 
+ Container parikshahub-allocation-1 Waiting 
+ Container parikshahub-redis-1 Healthy 
+ Container parikshahub-postgres-1 Healthy 
+ Container parikshahub-results-1 Waiting 
+ Container parikshahub-minio-1 Healthy 
+ Container parikshahub-scoring-1 Waiting 
+ Container parikshahub-scoring-1 Waiting 
+ Container parikshahub-notifications-1 Healthy 
+ Container parikshahub-payments-1 Healthy 
+ Container parikshahub-allocation-1 Healthy 
+ Container parikshahub-results-1 Healthy 
+ Container parikshahub-scoring-1 Healthy 
+ Container parikshahub-allocation-1 Healthy 
+ Container parikshahub-scoring-1 Healthy 
+ Container parikshahub-allocation-1 Waiting 
+ Container parikshahub-payment-gateway-1 Waiting 
+ Container parikshahub-identity-1 Waiting 
+ Container parikshahub-results-1 Waiting 
+ Container parikshahub-department-sim-1 Waiting 
+ Container parikshahub-scoring-1 Waiting 
+ Container parikshahub-notifications-1 Waiting 
+ Container parikshahub-scanning-hub-1 Waiting 
+ Container parikshahub-sms-vendor-1 Waiting 
+ Container parikshahub-payments-1 Waiting 
+ Container parikshahub-whatsapp-vendor-1 Waiting 
+ Container parikshahub-scanning-hub-1 Healthy 
+ Container parikshahub-department-sim-1 Healthy 
+ Container parikshahub-results-1 Healthy 
+ Container parikshahub-notifications-1 Healthy 
+ Container parikshahub-whatsapp-vendor-1 Healthy 
+ Container parikshahub-sms-vendor-1 Healthy 
+ Container parikshahub-allocation-1 Healthy 
+ Container parikshahub-payments-1 Healthy 
+ Container parikshahub-scoring-1 Healthy 
+ Container parikshahub-identity-1 Healthy 
+ Container parikshahub-payment-gateway-1 Healthy 
+ Container parikshahub-scenarios-run-8ed1967f720a Creating 
+ Container parikshahub-scenarios-run-8ed1967f720a Created 
+
+Scenario 1: Payment: gateway timeouts, duplicate and late callbacks, retry and refund
+seed=42 scale=small run=s1-seed42-29ddcd03 trace=scenario-s1-seed42-29ddcd03
+(follow this run in the logs: docker compose logs | grep scenario-s1-seed42-29ddcd03)
+Steps
+  PASS  A1 first pay attempt: gateway times out creating the order (504)
+  PASS  A2 retry reuses the order the gateway did create (no second order)
+  PASS  A3 applicant pays; the gateway response times out
+  PASS  A4 first success callback settles the fee
+  PASS  A5 the late callback is delivered an hour later
+  PASS  A6 the late duplicate changes nothing: still PAID, one capture, no refund
+  PASS  A7 allocation hears FeeSettled once and marks the application ELIGIBLE
+  PASS  B1 retry: gateway says order 1 FAILED, so a new order 2 is opened
+  PASS  B2 order 2 is captured and pays the fee
+  PASS  B3 the extra charge (order 1) is refunded exactly once; order 2 is kept
+  PASS  B4 application ELIGIBLE
+  PASS  C1 capture without a callback leaves the fee PENDING
+  PASS  C2 reconciliation finds the capture via the status query and settles the fee
+  PASS  C3 application ELIGIBLE
+  PASS  D1 waived applicant: fee WAIVED, no gateway order
+  PASS  D2 paying a waived fee is a no-op
+  PASS  D3 application ELIGIBLE
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 4 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 9014 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (55/55 checks passed)
+
+Scenario 2: Allocation: no centre overfilled, accessibility met, re-run identical
+seed=42 scale=small run=s2-seed42-e7d5251a trace=scenario-s2-seed42-e7d5251a
+(follow this run in the logs: docker compose logs | grep scenario-s2-seed42-e7d5251a)
+Steps
+  PASS  generate 20,000 eligible applicants and 450 centres (seed 42)
+  PASS  first allocation run completes (2.1s)
+  PASS  every eligible applicant is allocated
+  PASS  outside-preference seats are counted and visible (0 outside; 20047 got preference 1)
+  PASS  invariants 2 and 3 hold after the first run
+  PASS  second allocation run on the same data completes (3.3s)
+  PASS  second run saw the identical snapshot (same inputHash)
+  PASS  second run produced the identical allocation (same resultHash)
+  PASS  only the second run is now active
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 19736 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (47/47 checks passed)
+
+Scenario 3: A centre cancels: only its candidates move, cards reissued urgently, old QR invalid, each notified once
+seed=42 scale=small run=s3-seed42-a4bb45f9 trace=scenario-s3-seed42-a4bb45f9
+(follow this run in the logs: docker compose logs | grep scenario-s3-seed42-a4bb45f9)
+Steps
+  PASS  3047 candidates allocated across 10 centres (including the demo candidates)
+  PASS  cancelling C001 (935 candidates) while the bulk admit card run is at 0/3047
+  PASS  cancellation applied in 0.4 s as run b5c7dccd-3c22-4800-aa9a-a9ed34b3267f derived from 96145dab-6add-4887-a745-9123c830dce3
+  PASS  all 935 candidates of C001 moved, and nobody else's seat changed (27 renumbered in their own centre and shift to free a ground-floor seat)
+  PASS  962 new cards generated 38.0 s after the cancellation, on the urgent queue (bulk run still at 2085/3047)
+  PASS  every moved candidate's old QR says INVALID with the reason; the new one says VALID at the new centre (962 checked)
+  PASS  each moved candidate notified once: 962 primary notifications for 962 candidates, 962 reached, no duplicate on any channel
+  PASS  scoring's roster switched to the derived run through SeatsAssigned events
+  PASS  re-deriving from the same previous run and the same cancellation gives the identical result
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (47/47 checks passed)
+
+Scenario 4: Admit cards: bulk generation survives a worker killed halfway
+seed=42 scale=small run=s4-seed42-f3e05578 trace=scenario-s4-seed42-f3e05578
+(follow this run in the logs: docker compose logs | grep scenario-s4-seed42-f3e05578)
+Steps
+  PASS  at least 2 admit-card workers running (2)
+  PASS  seed 3,000 applicants and allocate
+  PASS  a PENDING card is created for every newly seated candidate (3047)
+  PASS  killed worker parikshahub-admit-card-worker-1 (SIGKILL) at 1541/3047 generated
+  PASS  generation finished after the kill: 3047/3047 generated in 42s (~76.2 cards/s overall)
+  PASS  after the run: I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  after the run: I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  after the run: I8 at most one current admit card per candidate (no duplicates)
+  PASS  after the run: I8 every generated card has its deterministic object key
+  PASS  after the run: I8 every generated card's PDF exists in object storage (3047 checked)
+  PASS  exactly one GENERATED card per candidate in the batch (3047)
+  PASS  every current card's QR code verifies as VALID (3047 scanned)
+  PASS  no card left failed or pending
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (51/51 checks passed)
+
+Scenario 5: Admit cards: a photo change regenerates one card, ahead of the bulk run
+seed=42 scale=small run=s5-seed42-b52d5cf5 trace=scenario-s5-seed42-b52d5cf5
+(follow this run in the logs: docker compose logs | grep scenario-s5-seed42-b52d5cf5)
+Steps
+  PASS  found a candidate whose card is already GENERATED
+  PASS  photo change creates version 2 as PENDING
+  PASS  version 2 generated 473 ms after the photo change
+  PASS  it jumped ahead: the bulk run still had 2872 of 3000 cards pending (2872 when the photo changed)
+  PASS  the old card's QR code now says INVALID (superseded)
+  PASS  the new card's QR code says VALID
+  PASS  only that one card was superseded in the batch (1)
+  PASS  the bulk run still finished with every card generated
+  PASS  after the bulk run: I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  after the bulk run: I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  after the bulk run: I8 at most one current admit card per candidate (no duplicates)
+  PASS  after the bulk run: I8 every generated card has its deterministic object key
+  PASS  after the bulk run: I8 every generated card's PDF exists in object storage (3047 checked)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (51/51 checks passed)
+
+Scenario 6: Admit cards: thousands of status requests during generation
+seed=42 scale=small run=s6-seed42-c9dfb986 trace=scenario-s6-seed42-c9dfb986
+(follow this run in the logs: docker compose logs | grep scenario-s6-seed42-c9dfb986)
+Steps
+  PASS  5000 status requests (100 at a time) in 3.6s: 1407/s, p50 56 ms, p95 161 ms, p99 256 ms
+  PASS  generation was still running during the burst
+  PASS  every PENDING answer says how many cards are ahead (4723), every GENERATED one has a presigned link (277)
+  PASS  p95 latency under 1 second
+  PASS  every answer is about the candidate's current card (0 stale)
+  PASS  the burst saw cards still being generated (4723 PENDING answers)
+  PASS  after the bulk run: I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  after the bulk run: I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  after the bulk run: I8 at most one current admit card per candidate (no duplicates)
+  PASS  after the bulk run: I8 every generated card has its deterministic object key
+  PASS  after the bulk run: I8 every generated card's PDF exists in object storage (3047 checked)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (49/49 checks passed)
+
+Scenario 7: Scanning: broken upload resumes, duplicate and concurrent batch uploads
+seed=42 scale=small run=s7-seed42-3a7298fb trace=scenario-s7-seed42-3a7298fb
+(follow this run in the logs: docker compose logs | grep scenario-s7-seed42-3a7298fb)
+Steps
+  PASS  roster of 3047 candidates reached scoring through SeatsAssigned events
+  PASS  hub A's upload breaks after 600 of 1500 sheets; status lists the 900 still missing
+  PASS  hub A resumes and uploads only the missing 900 (107/s); nothing missing now
+  PASS  hub B uploads the same batch twice concurrently: 1500 stored, 1500 recognised as duplicates
+  PASS  hub B uploads the batch a third time: nothing missing, nothing stored again
+  PASS  hub C sends 3 known barcodes with different content: flagged as conflicts, stored sheets untouched
+  PASS  publishing the keys scores every readable sheet (processes DONE)
+  PASS  every manifest sheet stored exactly once: 3000 sheets for 3000 barcodes
+  PASS  the 2 corrupt images are parked as CORRUPT (2), not lost and not scored
+  PASS  unreadable sheets wait in REVIEW (27), never scored automatically
+  PASS  3 conflicts flagged for a person (3)
+  PASS  every readable sheet scored exactly once against the current key: 2971 scores for 2971 scorable sheets
+  PASS  upload of 3000 sheets across hubs took 35 s after the break
+  PASS  after the uploads: I4 every scorable sheet is scored against its shift's latest key
+  PASS  after the uploads: I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  after the uploads: I4 no sheet scored twice against the same key
+  PASS  after the uploads: I4 every stored sheet's image exists in object storage (3000 checked)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 548 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 27 in review, 3 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (55/55 checks passed)
+
+Scenario 9: Objections paid per question; upheld ones refunded exactly once, with duplicate callbacks and a worker killed mid-refund
+seed=42 scale=small run=s9-seed42-0f6e6eaa trace=scenario-s9-seed42-0f6e6eaa
+(follow this run in the logs: docker compose logs | grep scenario-s9-seed42-0f6e6eaa)
+Steps
+  PASS  1047 candidates on the roster; provisional keys published for 3 shifts, objections open until 2026-12-07T17:33:49.047Z
+  PASS  1000 candidates filed 3000 objections on their own shift's paper
+  PASS  filing the same objections again creates nothing new
+  PASS  3000 objections paid in 115 s; every success callback sent twice, 300 second copies held back to arrive late
+  PASS  the window closed; 12 questions upheld and 18 rejected (1204 paid objections to refund)
+  PASS  payments worker killed while refunding (50 of 1204 refunded at that moment)
+  PASS  every paid objection on an upheld question refunded exactly once: 1204 refunds for 1204 paid
+  PASS  no objection on a rejected question refunded (1796 paid, 0 refunds)
+  PASS  the gateway's ledger agrees: 3000 objection payments, each captured once; refunds exactly on the 1204 upheld ones
+  PASS  the revised key draft for shift 1 applies the 4 upheld changes
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (48/48 checks passed)
+
+Scenario 10: Revised key: re-score, re-normalise, explain every change
+seed=42 scale=small run=s10-seed42-1a00ddfa trace=scenario-s10-seed42-1a00ddfa
+(follow this run in the logs: docker compose logs | grep scenario-s10-seed42-1a00ddfa)
+Steps
+  PASS  3000 sheets uploaded (146 sheets/s per batch)
+  PASS  provisional keys: all sheets scored and normalised in 3.1 s
+  PASS  the three provisional keys produced exactly one normalisation version (1)
+  PASS  revised key: process DONE in 1.6 s (RESCORING -> NORMALISING -> DONE)
+  PASS  every sheet of shift 1 re-scored against the revised key (1008/1008)
+  PASS  normalisation recomputed: version 1 -> 2, using the revised key for shift 1 and the old keys for 2 and 3
+  PASS  an independent recomputation of all 2988 normalised marks from raw marks matches exactly
+  PASS  "why did my marks change?" matches a hand computation for 25 sample candidates (4 questions each, raw and normalised, with version ids)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 1521 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 12 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (46/46 checks passed)
+
+Scenario 11: Re-scoring survives a scoring worker killed halfway
+seed=42 scale=small run=s11-seed42-37d359b2 trace=scenario-s11-seed42-37d359b2
+(follow this run in the logs: docker compose logs | grep scenario-s11-seed42-37d359b2)
+Steps
+  PASS  3000 sheets uploaded (90 sheets/s per batch)
+  PASS  provisional keys: all sheets scored and normalised in 2.8 s
+  PASS  the three provisional keys produced exactly one normalisation version (1)
+  PASS  at least 2 scoring workers running (2)
+  PASS  killed parikshahub-scoring-worker-1 (SIGKILL) mid-re-score at 411/1008
+  PASS  revised key: process DONE in 81.4 s (RESCORING -> NORMALISING -> DONE)
+  PASS  every sheet of shift 1 re-scored against the revised key (1008/1008)
+  PASS  normalisation recomputed: version 1 -> 2, using the revised key for shift 1 and the old keys for 2 and 3
+  PASS  an independent recomputation of all 2988 normalised marks from raw marks matches exactly
+  PASS  "why did my marks change?" matches a hand computation for 25 sample candidates (4 questions each, raw and normalised, with version ids)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 12 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3039 of 3039 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (48/48 checks passed)
+
+Scenario 12: Results go live at the announced minute, and survive scoring being down
+seed=42 scale=small run=s12-seed42-784e2cb9 trace=scenario-s12-seed42-784e2cb9
+(follow this run in the logs: docker compose logs | grep scenario-s12-seed42-784e2cb9)
+Steps
+  PASS  every sheet scored and normalised against FINAL keys
+  PASS  results imported normalisation version 1 (3047 candidates) from its snapshot
+  PASS  publication scheduled for 2026-12-05T17:42:00.000Z (revision 1)
+  PASS  revision 1 built and loaded into the read model before the minute (3047 rows)
+  PASS  5 s before the minute: all 500 lookups say "not published"
+  PASS  at the minute: all 500 lookups succeed at once, all on revision 1
+  PASS  with scoring and its 2 worker(s) stopped (scoring health: unreachable), all 500 lookups still succeed
+  PASS  I10 a wrong date of birth, or another candidate's roll number, gets exactly the same answer as an unknown roll number (nothing revealed)
+  PASS  guessing a date of birth is stopped: 10 wrong tries answer 404, the 11th 429 (404,404,404,404,404,404,404,404,404,404,429)
+  PASS  a correct lookup returns only that candidate's own result
+  PASS  all 3047 ranks follow merit order: marks, fewer wrong, earlier DOB, roll number
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 129 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3047 of 3047 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (49/49 checks passed)
+
+Scenario 13: Every candidate notified when results go live, within vendor limits, with fallback for dropped SMS
+seed=42 scale=small run=s13-seed42-bc704465 trace=scenario-s13-seed42-bc704465
+(follow this run in the logs: docker compose logs | grep scenario-s13-seed42-bc704465)
+Steps
+  PASS  3047 candidates scored, normalised and ready to publish at 2026-12-05T17:43:00.000Z
+  PASS  3047 candidates: 383 by SMS (12.6%), 2664 by WhatsApp; one primary notification each
+  PASS  all sent: SMS in 8.0 s (48/s), WhatsApp in 9.1 s (291/s), from the minute results went live
+  PASS  receipts arrived for every SMS but the 12 the vendor silently dropped (no receipt, no error), and for every WhatsApp message (late)
+  PASS  after the 2-minute SMS timeout, the 12 dropped SMS were presumed lost and those candidates reached by WhatsApp (12 fallbacks delivered)
+  PASS  no SMS was re-sent: the SMS vendor received exactly 383 messages, one per SMS candidate
+  PASS  every candidate reached on at least one channel: 3047 of 3047 (unreached 0, pending 0)
+  PASS  no candidate received the same notification twice on a channel (vendors saw no duplicate recipient+text)
+  PASS  the SMS vendor's 100/s limit was never exceeded: at most 83 in any second, 0 rejected with 429
+  PASS  extrapolated to 9 lakh at the measured rates: SMS 1,17,000 in 40.7 min, WhatsApp 7,83,000 in 44.8 min (WhatsApp measured 291/s here: this laptop, not the vendor, is the limit; see operations.md)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 1 revision(s); current read model holds 3047 of 3047 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (48/48 checks passed)
+
+Scenario 14: Departments receive every revision, signed, once and in order, even after a day of downtime
+seed=42 scale=small run=s14-seed42-9ee925af trace=scenario-s14-seed42-9ee925af
+(follow this run in the logs: docker compose logs | grep scenario-s14-seed42-9ee925af)
+Steps
+  PASS  3047 candidates scored, normalised and ready to publish at 2026-12-05T17:44:00.000Z
+  PASS  revision 1: all 40 departments received a signed notification
+  PASS  revisions 2 and 3 reached the other 39 departments while DEPT-07 is down
+  PASS  through the simulated day DEPT-07 kept failing (12 errors); revision 2 retried with back-off (12 attempts), revision 3 waits behind it
+  PASS  DEPT-07 back after a day: received revisions 1, 2, 3 (every revision exactly once, in order)
+  PASS  all 40 departments hold revisions 1, 2, 3 once each; every signature was valid (0 rejected), nothing re-delivered (0 ignored)
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 0 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 3 revision(s); current read model holds 3047 of 3047 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (44/44 checks passed)
+
+Scenario 16: A corrupt sheet does not block the others, and the scanning operator is alerted
+seed=42 scale=small run=s16-seed42-4f8442d6 trace=scenario-s16-seed42-4f8442d6
+(follow this run in the logs: docker compose logs | grep scenario-s16-seed42-4f8442d6)
+Steps
+  PASS  hub uploads 347 sheets, 2 of them with corrupt images
+  PASS  the other 345 sheets were ingested (345 scorable); the 2 corrupt ones are parked as CORRUPT
+  PASS  the scanning operator (own login) sees one CORRUPT_SHEET alert per corrupt sheet, naming the sheet, hub and batch, with a trace ID
+  PASS  another role (finance) cannot read the alerts
+Invariants
+  PASS  I1 [payments] each fee charged at most once (captures minus refunds)
+  PASS  I1 [payments] each charge refunded at most once
+  PASS  I1 [payments] the kept payment is never refunded (except an upheld objection)
+  PASS  I1 [payments] every paid objection on an upheld question has exactly one refund
+  PASS  I1 [payments] no objection refunded unless its question was upheld
+  PASS  I1 [payments] every PAID fee points at its captured order
+  PASS  I1 [payments] no refunds waiting to be sent
+  PASS  [allocation] I2 no centre/shift has more candidates than seats
+  PASS  [allocation] I2 no seat is given to two candidates
+  PASS  [allocation] I3 every candidate in the run snapshot holds a seat (seats = eligible count)
+  PASS  [allocation] I3 no candidate holds more than one seat
+  PASS  [allocation] I3 every seat belongs to an eligible candidate
+  PASS  [allocation] I3 every accessibility need is met (ground floor, scribe)
+  PASS  [allocation] I3 scribes per centre/shift within scribe slots
+  PASS  [allocation] I2 nobody is seated at a cancelled centre/shift
+  PASS  [allocation] info: 0 eligible candidate(s) are not in the active run and await the next run
+  PASS  [allocation] I8 every seat in the active run has a current admit card for that exact seat (no gaps)
+  PASS  [allocation] I8 no current admit card without a matching seat (replaced cards are superseded or withdrawn)
+  PASS  [allocation] I8 at most one current admit card per candidate (no duplicates)
+  PASS  [allocation] I8 every generated card has its deterministic object key
+  PASS  [allocation] info: 183 admit card(s) still PENDING generation
+  PASS  [scoring] I4 every scorable sheet is scored against its shift's latest key
+  PASS  [scoring] I4 no sheet in REVIEW, CORRUPT or not yet ingested has a score
+  PASS  [scoring] I4 no sheet scored twice against the same key
+  PASS  [scoring] I5 every score traces to its sheet, image and candidate
+  PASS  [scoring] I5 every score traces to an existing key version
+  PASS  [scoring] I5 every normalised mark traces to the score and key version its normalisation used
+  PASS  [scoring] info: 0 sheet(s) waiting for ingestion, 0 in review, 0 conflict(s) flagged
+  PASS  [results] I6 every servable revision was scheduled with scoring readiness all green for its own normalisation version
+  PASS  [results] I6 the served pointer carries the same revisions and announced minutes as the database
+  PASS  [results] I7 revisions are numbered 1, 2, 3 ... without gaps
+  PASS  [results] I7 every correction (revision 2 onwards) has a reason
+  PASS  [results] I7 no published row was changed: every revision still matches the checksum taken when it was built
+  PASS  [results] info: 3 revision(s); current read model holds 3047 of 3047 rows
+  PASS  [notifications] 9: one notification per candidate per revision per channel
+  PASS  [notifications] 9: department webhooks delivered in revision order
+  PASS  I1 [gateway ledger] no applicant charged more than once net of refunds
+  PASS  I1 [gateway ledger] no charge refunded more than once
+RESULT: PASS (42/42 checks passed)
+
+Summary
+  PASS  scenario 1     55/55 checks  10s
+  PASS  scenario 2     47/47 checks  11s
+  PASS  scenario 3     47/47 checks  80s
+  PASS  scenario 4     51/51 checks  48s
+  PASS  scenario 5     51/51 checks  34s
+  PASS  scenario 6     49/49 checks  35s
+  PASS  scenario 7     55/55 checks  51s
+  PASS  scenario 9     48/48 checks  190s
+  PASS  scenario 10    46/46 checks  30s
+  PASS  scenario 11    48/48 checks  122s
+  PASS  scenario 12    49/49 checks  47s
+  PASS  scenario 13    48/48 checks  76s
+  PASS  scenario 14    44/44 checks  72s
+  PASS  scenario 16    42/42 checks  5s
+
+Finished: 2026-12-05T17:42:50Z
+Exit code: 0
