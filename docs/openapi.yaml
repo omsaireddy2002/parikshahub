@@ -445,7 +445,7 @@ components:
               status: { type: string, enum: [CREATING, CREATED, CAPTURED, FAILED] }
               gatewayTxnId: { type: string, nullable: true }
               createdAt: { type: string, format: date-time }
-              callbacksReceived: { type: integer }
+              callbacksProcessed: { type: integer, description: Signed callbacks for this order that have been fully applied }
         refunds:
           type: array
           items:

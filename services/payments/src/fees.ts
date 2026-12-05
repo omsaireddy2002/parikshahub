@@ -99,7 +99,8 @@ export async function feeView(db: Db, applicantId: string) {
   if (!fee) return null;
   const callbackCounts = await db.gatewayCallback.groupBy({
     by: ['merchantOrderId'],
-    where: { merchantOrderId: { in: fee.orders.map((o) => o.id) }, signatureValid: true },
+    // Count callbacks that have been fully applied (outcome set), not merely received.
+    where: { merchantOrderId: { in: fee.orders.map((o) => o.id) }, signatureValid: true, outcome: { not: null } },
     _count: true,
   });
   const callbacks = new Map(callbackCounts.map((c) => [c.merchantOrderId, c._count]));
@@ -116,7 +117,7 @@ export async function feeView(db: Db, applicantId: string) {
       status: o.status,
       gatewayTxnId: o.gatewayTxnId,
       createdAt: o.createdAt.toISOString(),
-      callbacksReceived: callbacks.get(o.id) ?? 0,
+      callbacksProcessed: callbacks.get(o.id) ?? 0,
     })),
     refunds: fee.refunds.map((r) => ({
       gatewayTxnId: r.gatewayTxnId,

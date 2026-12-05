@@ -65,9 +65,9 @@ describe('exam fee payments', () => {
     await faults({ callbackCount: 2 });
     await capture(order.gatewayOrderId);
 
-    const f = await waitFor('two callbacks received', async () => {
+    const f = await waitFor('two callbacks processed', async () => {
       const v = await fee(id);
-      return v.orders[0].callbacksReceived === 2 && v;
+      return v.orders[0].callbacksProcessed === 2 && v;
     });
     expect(f.status).toBe('PAID');
     expect(f.refunds).toEqual([]);
@@ -88,7 +88,7 @@ describe('exam fee payments', () => {
 
     const f = await waitFor('late callback recorded', async () => {
       const v = await fee(id);
-      return v.orders[0].callbacksReceived === 2 && v;
+      return v.orders[0].callbacksProcessed === 2 && v;
     });
     expect(f.status).toBe('PAID');
     expect(f.refunds).toEqual([]);

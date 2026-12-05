@@ -69,7 +69,7 @@ export async function run(ctx: { client: Client; rng: Rng; report: Report; runId
 
     const after = await waitFor('late callback recorded', async () => {
       const f = await fee(id);
-      return f.orders.find((o: any) => o.merchantOrderId === second.body.merchantOrderId)?.callbacksReceived === 2 && f;
+      return f.orders.find((o: any) => o.merchantOrderId === second.body.merchantOrderId)?.callbacksProcessed === 2 && f;
     }).catch(() => fee(id));
     report.step(
       'A6 the late duplicate changes nothing: still PAID, one capture, no refund',
