@@ -39,3 +39,227 @@ model ProcessedEvent {
   @@id([consumer, eventId])
   @@map("processed_events")
 }
+
+// ---------------------------------------------------------------------------
+// Roster (from allocation's SeatsAssigned events; never read from its database)
+// ---------------------------------------------------------------------------
+
+/// One allocation run's roster as received. Complete when every batch arrived.
+model RosterRun {
+  runId           String   @id @map("run_id") @db.Uuid
+  runCompletedAt  DateTime @map("run_completed_at")
+  batchCount      Int      @map("batch_count")
+  batchesReceived Int      @default(0) @map("batches_received")
+  receivedAt      DateTime @map("received_at")
+
+  @@map("roster_runs")
+}
+
+model RosterBatch {
+  runId   String @map("run_id") @db.Uuid
+  batchNo Int    @map("batch_no")
+
+  @@id([runId, batchNo])
+  @@map("roster_batches")
+}
+
+model RosterEntry {
+  runId       String @map("run_id") @db.Uuid
+  applicantId String @map("applicant_id") @db.Uuid
+  centreId    String @map("centre_id")
+  shift       Int
+  seatNumber  Int    @map("seat_number")
+
+  @@id([runId, applicantId])
+  @@map("roster_entries")
+}
+
+// ---------------------------------------------------------------------------
+// Answer keys: versioned data, not code
+// ---------------------------------------------------------------------------
+
+enum KeyStatus {
+  PROVISIONAL
+  FINAL
+}
+
+/// One version of one shift's answer key. answers is a JSON array of 150
+/// entries: { "q": 1, "accepted": ["B"] } or { "q": 7, "dropped": true }.
+model AnswerKeyVersion {
+  id          String    @id @default(uuid()) @db.Uuid
+  shift       Int
+  version     Int
+  status      KeyStatus
+  answers     Json
+  reason      String
+  publishedAt DateTime  @map("published_at")
+
+  @@unique([shift, version])
+  @@map("answer_key_versions")
+}
+
+// ---------------------------------------------------------------------------
+// Scanned sheets. Invariant 4: no sheet lost or scored twice.
+// ---------------------------------------------------------------------------
+
+/// A hub's upload batch and its manifest. (hubId, batchId) is the idempotency key.
+model ScanBatch {
+  hubId        String   @map("hub_id")
+  batchId      String   @map("batch_id")
+  manifestHash String   @map("manifest_hash")
+  sheetCount   Int      @map("sheet_count")
+  createdAt    DateTime @map("created_at")
+
+  @@id([hubId, batchId])
+  @@map("scan_batches")
+}
+
+model ManifestItem {
+  hubId       String @map("hub_id")
+  batchId     String @map("batch_id")
+  sheetId     String @map("sheet_id")
+  contentHash String @map("content_hash")
+
+  @@id([hubId, batchId, sheetId])
+  @@index([sheetId])
+  @@map("manifest_items")
+}
+
+enum SheetStatus {
+  RECEIVED // stored, waiting for ingestion
+  SCORABLE // machine-read and on the roster: scored against its shift's latest key
+  REVIEW // needs a person (unreadable, not on the roster, ...); never scored automatically
+  CORRUPT // the image itself is broken; parked, someone is told
+}
+
+/// One physical answer sheet. sheet_id is the barcode printed on it: unique, so
+/// a sheet can only ever be stored once however many times it is uploaded.
+model Sheet {
+  sheetId      String      @id @map("sheet_id")
+  contentHash  String      @map("content_hash")
+  /// answer-sheets bucket key (content-addressed: the sha256 of the image).
+  imageKey     String      @map("image_key")
+  firstHubId   String      @map("first_hub_id")
+  firstBatchId String      @map("first_batch_id")
+  status       SheetStatus
+  /// The scanner's machine read, exactly as uploaded (applicantId, responses, readable).
+  omr          Json
+  applicantId  String?     @map("applicant_id") @db.Uuid
+  shift        Int?
+  /// 150 characters: A to D, or a dash for blank.
+  responses    String?
+  reviewReason String?     @map("review_reason")
+  /// hash(sheet_id) mod 1024: fixed partition used to split re-scoring into chunks.
+  bucket       Int
+  receivedAt   DateTime    @map("received_at")
+  ingestedAt   DateTime?   @map("ingested_at")
+
+  @@index([shift, status, bucket])
+  @@index([status, receivedAt])
+  @@index([applicantId])
+  @@map("sheets")
+}
+
+/// The same sheet id arrived with DIFFERENT content. The first copy stays; this is for a person to resolve.
+model SheetConflict {
+  id          BigInt   @id @default(autoincrement())
+  sheetId     String   @map("sheet_id")
+  storedHash  String   @map("stored_hash")
+  newHash     String   @map("new_hash")
+  newImageKey String   @map("new_image_key")
+  hubId       String   @map("hub_id")
+  batchId     String   @map("batch_id")
+  receivedAt  DateTime @map("received_at")
+
+  @@unique([sheetId, newHash])
+  @@map("sheet_conflicts")
+}
+
+/// A sheet's mark against one key version. Marks are integer quarter-units
+/// (+4 correct, -1 wrong, 0 blank) so no floating point is involved.
+/// Unique (sheet, key version): a sheet is never scored twice against a key.
+/// Old keys' scores are kept as history.
+model Score {
+  id           BigInt   @id @default(autoincrement())
+  sheetId      String   @map("sheet_id")
+  keyVersionId String   @map("key_version_id") @db.Uuid
+  applicantId  String   @map("applicant_id") @db.Uuid
+  shift        Int
+  /// The image this mark came from (invariant 5).
+  imageKey     String   @map("image_key")
+  quarters     Int
+  correct      Int
+  wrong        Int
+  blank        Int
+  scoredAt     DateTime @map("scored_at")
+
+  @@unique([sheetId, keyVersionId])
+  @@index([keyVersionId])
+  @@map("scores")
+}
+
+// ---------------------------------------------------------------------------
+// Re-scoring process manager and normalisation
+// ---------------------------------------------------------------------------
+
+enum ProcessStatus {
+  RESCORING
+  NORMALISING
+  DONE
+  SUPERSEDED // a newer key for the shift was published before this one finished
+  FAILED
+}
+
+/// Long-running process started by each published key version:
+/// RESCORING -> NORMALISING -> DONE (or FAILED with the step and reason).
+model RescoreProcess {
+  id                     String        @id @default(uuid()) @db.Uuid
+  keyVersionId           String        @unique @map("key_version_id") @db.Uuid
+  shift                  Int
+  status                 ProcessStatus
+  chunkCount             Int           @map("chunk_count")
+  expectedAtStart        Int           @map("expected_at_start")
+  failedStep             String?       @map("failed_step")
+  failureReason          String?       @map("failure_reason")
+  normalisationVersionId String?       @map("normalisation_version_id") @db.Uuid
+  startedAt              DateTime      @map("started_at")
+  rescoredAt             DateTime?     @map("rescored_at")
+  finishedAt             DateTime?     @map("finished_at")
+
+  @@index([status])
+  @@map("rescore_processes")
+}
+
+/// One normalisation computation: which key version per shift, each shift's
+/// mean and SD, the overall mean and SD (population SD over raw marks).
+model NormalisationVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  version       Int      @unique
+  /// { "1": keyVersionId, "2": ..., "3": ... }
+  keyVersionIds Json     @map("key_version_ids")
+  /// [{ shift, n, mean, sd }]
+  shiftStats    Json     @map("shift_stats")
+  overallN      Int      @map("overall_n")
+  overallMean   Float    @map("overall_mean")
+  overallSd     Float    @map("overall_sd")
+  /// REVIEW sheets at the time (must be 0 before results are published).
+  reviewPending Int      @map("review_pending")
+  createdAt     DateTime @map("created_at")
+
+  @@map("normalisation_versions")
+}
+
+/// A candidate's normalised mark in one normalisation version, in hundredths.
+model NormalisedMark {
+  normalisationVersionId String @map("normalisation_version_id") @db.Uuid
+  applicantId            String @map("applicant_id") @db.Uuid
+  sheetId                String @map("sheet_id")
+  scoreId                BigInt @map("score_id")
+  shift                  Int
+  rawQuarters            Int    @map("raw_quarters")
+  /// normalised mark x 100, rounded half away from zero.
+  normalisedHundredths   Int    @map("normalised_hundredths")
+
+  @@id([normalisationVersionId, applicantId])
+  @@map("normalised_marks")
+}

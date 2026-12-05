@@ -13,6 +13,7 @@
   "dependencies": {
     "@pariksha/shared": "*",
     "@prisma/client": "6.19.3",
+    "minio": "8.0.7",
     "prisma": "6.19.3"
   }
 }
