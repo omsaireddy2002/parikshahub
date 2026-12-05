@@ -99,6 +99,75 @@ of 10,000. Nothing in Redis is the only copy of anything.
   200-card chunk needs longer, was SIGKILLed, and its chunk was recovered as stalled about 30 s
   later (correct, but slow). The admit-card worker now has `stop_grace_period: 45s`.
 
+## Answer sheets and scoring (measured)
+
+Measured locally (Docker Desktop on a laptop: 12 vCPU, 8 GB VM; one scoring API container, one
+MinIO, one Postgres), with the admit-card workers stopped so PDF rendering did not compete for CPU.
+Samples of 10,000-20,000 sheets; the night-time and re-scoring figures are extrapolated.
+
+### Upload and ingestion
+
+| Measurement | Result |
+|-------------|--------|
+| 1 hub, 10,000 sheets, 16 uploads in flight | 56 s, **177 sheets/s** |
+| 2 hubs in parallel, 5,000 sheets each | 56 s, **177 sheets/s combined** |
+| 1 hub, 20,000 sheets, 32 uploads in flight | 141 s, 142 sheets/s |
+| Scenario 7 / 10 at 20,000 (hub-reported per batch) | 122-142 sheets/s |
+| Ingestion lag (last sheet ingested after the last upload) | **0.1 s**: ingestion keeps up |
+
+Each sheet image is about 1 KB here (a real scan is 50-200 KB). More hubs or more parallel uploads do
+**not** go faster: during uploads MinIO used about 65% of a CPU while the scoring API sat near 1%, so
+the limit is small-object writes to the single local MinIO on Docker Desktop's virtual disk.
+
+**2 lakh sheets a night:** at the measured 140-177 sheets/s, about **19-24 minutes** of upload time,
+against a whole night available. In production the object store is S3 or a MinIO cluster (thousands
+of PUTs/s) and the scoring API scales horizontally (stateless; every write is idempotent), so the
+upload rate grows with API copies until Postgres inserts (one row per sheet) become the limit. With
+real 100 KB images, network bandwidth from the hubs (2 lakh x 100 KB = 20 GB a night, about 5.6 MB/s
+over 8 hours) matters more than any of these.
+
+### Scoring and re-scoring
+
+Publishing keys for all three shifts and waiting for every process to reach DONE (re-scoring every
+scorable sheet, then one normalisation over all of them):
+
+| Scoring workers | 19,902 sheets re-scored + normalised | Throughput |
+|-----------------|--------------------------------------|------------|
+| 1 | 6.5 s | **~3,000 sheets/s** |
+| 2 | 6.5 s | ~3,100 sheets/s |
+| 4 | 3.8 s | ~5,300 sheets/s |
+
+Scenario 10 at 20,000: provisional keys scored and normalised everything in 7.1 s; the revised key
+(6,642 sheets of shift 1) re-scored and re-normalised all 19,915 candidates in 3.3 s.
+
+At this size a large share of the time is fixed overhead (outbox relay polling, three event hops,
+the normalisation insert), which is why 1 and 2 workers measure the same. Scoring itself is cheap:
+150 character comparisons per sheet, then one bulk insert per 5,000 sheets.
+
+**Re-scoring 3 lakh sheets** (a revised key for every shift): at 3,000-5,300 sheets/s, about
+**1-2 minutes** of re-scoring, plus normalisation (one pass over 3 lakh marks and a 3-lakh-row
+insert, estimated 15-30 s from the 20,000-row figures). Re-scoring is Postgres-bound (reading
+responses, inserting score rows), so more workers help until Postgres write throughput is reached.
+
+### What breaks first
+
+1. **Object storage writes** (here). Fixed by real S3 / a MinIO cluster.
+2. **Postgres inserts** during re-scoring and normalisation at full scale; the score table grows by
+   one row per sheet per key version (old scores are kept as history).
+3. **A 5 MB manifest limit**: a 20,000-sheet manifest is about 3 MB; larger batches must be split
+   (the hub simulator splits at 10,000).
+
+### Things found while measuring
+
+- **1 MB body limit broke the documented 20,000-sheet manifest.** A 10,000-sheet manifest is 1.4 MB;
+  the scoring API rejected it (and returned 500 instead of 413). The end-to-end tests passed because
+  they use 3,000 sheets. Fixed: scoring accepts 5 MB, and client errors keep their 4xx status.
+- **The sweeper raced re-scoring chunks** (Scenario 11 sometimes saw progress jump from 23% to 100%):
+  it swept a process whose chunks were still queued, re-scoring the rest of the shift in one big
+  transaction. Correct (nothing was scored twice) but it defeated chunking. Fixed: it only sweeps
+  once a process has no chunk jobs left; covered by a test.
+- **Two identical normalisation versions** from two racing jobs. Fixed by re-checking under the lock.
+
 ## Result day
 
 ## What scales and what breaks first

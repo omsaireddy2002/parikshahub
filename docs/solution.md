@@ -243,8 +243,8 @@ racing normalisation jobs).
 | 7 | Hub upload breaks and resumes; same batch uploaded twice (also concurrently) | Passes (3,000 and 20,000) | `services/scoring/test/scan.test.ts`, `scenarios/test/scoring-scenarios.test.ts` | `run 7` |
 | 8 | Unreadable sheets to human review | Partly: they go to REVIEW and a review queue and are never scored or lost; no review screen or resolution flow yet | `scan.test.ts` | (part of 7) |
 | 9 | Objections paid and refunded | Not started | | |
-| 10 | Revised key: re-score, re-normalise, explain | Passes | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
-| 11 | Scoring worker crashes mid-re-score | Passes (real container kill) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
+| 10 | Revised key: re-score, re-normalise, explain | Passes (3,000 and 20,000) | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
+| 11 | Scoring worker crashes mid-re-score | Passes (real container kill at ~40-50% of re-scoring; 3,000 x 10 runs, 20,000) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
 | 12-18 | | Not started (16, corrupt image, is handled for sheets: DLQ + error log, not blocking) | | |
 
 `docker compose run --rm scenarios run all` runs 1, 2, 4, 5, 6, 7, 10 and 11 in turn and prints a summary.
