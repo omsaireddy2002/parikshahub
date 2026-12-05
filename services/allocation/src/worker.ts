@@ -1,5 +1,9 @@
 import { UnrecoverableError } from 'bullmq';
 import { EVENT_TYPES, createRedis, createWorker, logger, onShutdown, startClockSync, startEventConsumer } from '@pariksha/shared';
+import { loadAdmitCardConfig } from './admit-cards/config';
+import { onAllocationCompleted } from './admit-cards/issue';
+import { createCardQueues } from './admit-cards/queues';
+import { StatusCache } from './admit-cards/status-cache';
 import { ALLOCATION_RUNS_QUEUE, createRunsQueue, requeueStrandedRuns, type RunJob } from './allocation/queue';
 import { executeRun } from './allocation/run';
 import { onFeeSettled } from './applications';
@@ -7,20 +11,26 @@ import { prisma, type Tx } from './db';
 
 // Background worker for the allocation service: a separate process (same image,
 // different command) so it can be scaled, stopped or killed on its own.
-//  - "allocation.events": event inbox (FeeSettled -> application ELIGIBLE)
+//  - "allocation.events": event inbox (FeeSettled -> application ELIGIBLE;
+//                          AllocationCompleted -> create the run's admit cards)
 //  - "allocation.runs":   allocation runs (bulk, one at a time)
 
 const redis = createRedis();
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 4);
 const stopClockSync = startClockSync(redis);
+const cardQueues = createCardQueues(redis);
+const cardDeps = { queues: cardQueues, cache: new StatusCache(redis), config: loadAdmitCardConfig() };
 
 const eventWorker = startEventConsumer({
   service: 'allocation',
   db: prisma,
   connection: redis,
-  workerOptions: { concurrency },
+  workerOptions: { concurrency, lockDuration: 60_000 },
+  // AllocationCompleted creates up to 9 lakh admit cards in one transaction.
+  transactionTimeoutMs: 15 * 60_000,
   handlers: {
     [EVENT_TYPES.FeeSettled]: onFeeSettled,
+    [EVENT_TYPES.AllocationCompleted]: (event, tx: Tx) => onAllocationCompleted(event, tx, cardDeps),
     'system.ping': async (event, _tx: Tx) => {
       logger.info('pong', { from: event.producer, eventId: event.eventId });
     },
@@ -62,7 +72,7 @@ logger.info('allocation worker started', { queues: [eventWorker.name, ALLOCATION
 
 onShutdown(async () => {
   await Promise.all([eventWorker.close(), runWorker.close()]);
-  await runsQueue.close();
+  await Promise.all([runsQueue.close(), cardQueues.bulk.close(), cardQueues.urgent.close()]);
   stopClockSync();
   await prisma.$disconnect();
   redis.disconnect();

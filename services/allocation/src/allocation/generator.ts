@@ -1,6 +1,7 @@
 import { Rng, logger, uuidFromRng } from '@pariksha/shared';
 import type { Db } from '../db';
 import { DISTRICTS } from '../applications';
+import { PLACEHOLDER_PHOTO_COUNT, placeholderPhotoKey } from '../admit-cards/storage';
 
 /**
  * DEMO AND SCALE DATA ONLY (dev route, ENABLE_DEV_ROUTES=true).
@@ -76,6 +77,9 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
   await db.$transaction(
     async (tx) => {
       if (opts.reset) {
+        // Dev reset: generated applicants and everything issued to them.
+        await tx.$executeRaw`DELETE FROM admit_cards WHERE applicant_id IN (SELECT id FROM applications WHERE source = 'GENERATED')`;
+        await tx.$executeRaw`DELETE FROM photo_changes WHERE applicant_id IN (SELECT id FROM applications WHERE source = 'GENERATED')`;
         await tx.$executeRaw`DELETE FROM applications WHERE source = 'GENERATED'`;
       }
       // Any data change invalidates the current allocation; a new run is needed.
@@ -111,6 +115,8 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
             name: `Candidate ${opts.seed}-${i}`,
             dob: `${rng.int(1985, 2004)}-${String(rng.int(1, 12)).padStart(2, '0')}-${String(rng.int(1, 28)).padStart(2, '0')}`,
             prefs: `{${first.code},${second.code},${third.code}}`,
+            // One of the shared placeholder photos (uploaded at service start; never a real face).
+            photoKey: placeholderPhotoKey(rng.int(0, PLACEHOLDER_PHOTO_COUNT - 1)),
             groundFloor,
             scribe: groundFloor && rng.chance(0.25),
             waiver,
@@ -121,13 +127,13 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
           INSERT INTO applications
             (id, idempotency_key, name, date_of_birth, photo_key, district_prefs, needs_ground_floor, needs_scribe,
              fee_waiver, applied_at, status, fee_status, fee_settled_at, source, updated_at)
-          SELECT id, k, nm, dob::date, 'photos/generated/' || id || '.jpg', prefs::text[], g, s,
+          SELECT id, k, nm, dob::date, ph, prefs::text[], g, s,
                  w, at, 'ELIGIBLE', CASE WHEN w THEN 'WAIVED' ELSE 'PAID' END, at + interval '1 hour', 'GENERATED', now()
             FROM unnest(
               ${rows.map((r) => r.id)}::uuid[], ${rows.map((r) => r.key)}::text[], ${rows.map((r) => r.name)}::text[],
-              ${rows.map((r) => r.dob)}::text[], ${rows.map((r) => r.prefs)}::text[], ${rows.map((r) => r.groundFloor)}::boolean[],
+              ${rows.map((r) => r.dob)}::text[], ${rows.map((r) => r.photoKey)}::text[], ${rows.map((r) => r.prefs)}::text[], ${rows.map((r) => r.groundFloor)}::boolean[],
               ${rows.map((r) => r.scribe)}::boolean[], ${rows.map((r) => r.waiver)}::boolean[], ${rows.map((r) => r.appliedAt)}::timestamp[]
-            ) AS t(id, k, nm, dob, prefs, g, s, w, at)
+            ) AS t(id, k, nm, dob, ph, prefs, g, s, w, at)
           ON CONFLICT (idempotency_key) DO NOTHING`;
       }
     },

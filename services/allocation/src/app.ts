@@ -3,13 +3,15 @@ import { createServiceApp, devRoutesEnabled, requireInternalToken } from '@parik
 import { generateAllocationData } from './allocation/generator';
 import { checkAllocationInvariants } from './allocation/invariants';
 import { createRunsQueue, requestRun } from './allocation/queue';
+import { checkAdmitCardInvariants } from './admit-cards/invariants';
+import { registerAdmitCardRoutes, type AdmitCardDeps } from './admit-cards/routes';
 import { publicView, submitApplication, validateApplication } from './applications';
 import type { Db } from './db';
 import type { AllocationRun } from '../generated/prisma';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function createAllocationApp(opts: { db: Db; redis: Redis }) {
+export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCardDeps }) {
   const { db } = opts;
   const runsQueue = createRunsQueue(opts.redis);
   return createServiceApp({
@@ -28,6 +30,11 @@ export function createAllocationApp(opts: { db: Db; redis: Redis }) {
         // 'gen-' keys belong to generated demo data (see allocation/generator.ts).
         if (key && (key.length > 200 || key.startsWith('gen-'))) {
           res.status(400).json({ error: 'Idempotency-Key must be at most 200 characters and not start with gen-' });
+          return;
+        }
+        // The photo must already be in object storage (uploaded first), so an admit card can always be rendered.
+        if (!(await opts.cards.storage.photoExists(parsed.value.photoKey))) {
+          res.status(400).json({ error: 'invalid application', details: ['photoKey: no such photo in the photos bucket'] });
           return;
         }
         const { application, created } = await submitApplication(db, parsed.value, key);
@@ -110,8 +117,15 @@ export function createAllocationApp(opts: { db: Db; redis: Redis }) {
         res.json(runView(run));
       });
 
-      app.get('/internal/invariants', requireInternalToken, async (_req, res) => {
-        const checks = await checkAllocationInvariants(db);
+      registerAdmitCardRoutes(app, db, opts.redis, opts.cards);
+
+      /** Invariants 2, 3 and 8. ?checkObjects=true also HEADs every generated card's PDF in object storage. */
+      app.get('/internal/invariants', requireInternalToken, async (req, res) => {
+        const [allocation, cards] = await Promise.all([
+          checkAllocationInvariants(db),
+          checkAdmitCardInvariants(db, opts.cards.storage, { checkObjects: req.query.checkObjects === 'true' }),
+        ]);
+        const checks = [...allocation, ...cards];
         res.json({ service: 'allocation', passed: checks.every((c) => c.passed), checks });
       });
 
