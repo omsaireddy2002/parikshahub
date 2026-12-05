@@ -21,7 +21,8 @@ RUN npm ci --no-audit --no-fund
 
 COPY . .
 RUN npm run prisma:generate \
-    && npm run build -w @pariksha/shared -w @pariksha/payments -w @pariksha/allocation -w @pariksha/scoring
+    && npm run build -w @pariksha/shared -w @pariksha/payments -w @pariksha/allocation -w @pariksha/scoring \
+       -w @pariksha/simulators -w @pariksha/scenarios
 
 ENV NODE_ENV=production
 

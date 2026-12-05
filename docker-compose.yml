@@ -16,8 +16,16 @@ x-app: &app
 
 x-app-env: &app-env
   REDIS_URL: redis://redis:6379
-  # Dev/demo only: enables the test clock and /dev/ping. Never set in production.
+  # Dev/demo only: enables the test clock, /dev/ping and /admin/* helpers. Never set in production.
   ENABLE_DEV_ROUTES: "true"
+  # Guards /internal/* (invariant checks for the scenario runner). Dev value, not a secret.
+  INTERNAL_TOKEN: dev-internal-token
+
+# Shared by payments, payments-worker and the gateway simulator. Dev value, not a secret.
+x-gateway-env: &gateway-env
+  GATEWAY_URL: http://payment-gateway:4001
+  GATEWAY_HMAC_SECRET: dev-gateway-hmac-secret
+  CALLBACK_URL: http://payments:3000/gateway/callback
 
 x-service-health: &service-health
   test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -25,6 +33,25 @@ x-service-health: &service-health
   timeout: 3s
   retries: 30
   start_period: 10s
+
+# Where the scenario runner (and the end-to-end test) finds the system.
+x-scenario-env: &scenario-env
+  PAYMENTS_URL: http://payments:3000
+  ALLOCATION_URL: http://allocation:3000
+  GATEWAY_URL: http://payment-gateway:4001
+
+# Everything the scenarios touch, up and ready.
+x-platform-ready: &platform-ready
+  payments:
+    condition: service_healthy
+  allocation:
+    condition: service_healthy
+  payment-gateway:
+    condition: service_healthy
+  payments-worker:
+    condition: service_started
+  allocation-worker:
+    condition: service_started
 
 x-infra-ready: &infra-ready
   postgres:
@@ -89,12 +116,15 @@ services:
     working_dir: /repo/services/payments
     command: ["npm", "start"]
     environment:
-      <<: *app-env
+      <<: [*app-env, *gateway-env]
       SERVICE_NAME: payments
       PORT: "3000"
       DATABASE_URL: postgresql://payments_svc:payments_svc@postgres:5432/payments_db
     ports: ["3001:3000"]
-    depends_on: *infra-ready
+    depends_on:
+      <<: *infra-ready
+      payment-gateway:
+        condition: service_healthy
     healthcheck: *service-health
 
   allocation:
@@ -130,7 +160,7 @@ services:
     working_dir: /repo/services/payments
     command: ["npm", "run", "start:worker"]
     environment:
-      <<: *app-env
+      <<: [*app-env, *gateway-env]
       SERVICE_NAME: payments-worker
       DATABASE_URL: postgresql://payments_svc:payments_svc@postgres:5432/payments_db
     depends_on:
@@ -161,6 +191,23 @@ services:
       scoring:
         condition: service_healthy
 
+  # ---------- Simulators (stand-ins for external parties, with fault switches) ----------
+  payment-gateway:
+    <<: *app
+    working_dir: /repo/simulators
+    command: ["npm", "run", "start:payment-gateway"]
+    environment:
+      <<: *gateway-env
+      SERVICE_NAME: payment-gateway
+      PORT: "4001"
+      STATE_FILE: /data/payment-gateway.json
+    volumes:
+      - gatewaydata:/data
+    ports: ["4001:4001"]
+    healthcheck:
+      <<: *service-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
   # ---------- Web UI ----------
   web:
     build:
@@ -178,14 +225,31 @@ services:
     working_dir: /repo
     command: ["sh", "-c", "npm run migrate:deploy -w @pariksha/payments && npx vitest run"]
     environment:
-      <<: *app-env
+      <<: [*app-env, *scenario-env]
       SERVICE_NAME: tests
+      LOG_LEVEL: warn
       # Tests run against their own database, migrated with the payments schema
       # (every service schema has the same outbox/processed_events tables).
       DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db
-    depends_on: *infra-ready
+    # Integration tests need only Postgres and Redis; the end-to-end scenario
+    # test needs the running platform, so this starts it if it is not up.
+    depends_on: *platform-ready
+
+  # ---------- Scenario runner (run with: docker compose run --rm scenarios run 1 --seed 42) ----------
+  scenarios:
+    <<: *app
+    profiles: ["test"]
+    restart: "no"
+    working_dir: /repo/scenarios
+    entrypoint: ["node", "dist/cli.js"]
+    command: ["list"]
+    environment:
+      <<: [*app-env, *scenario-env]
+      SERVICE_NAME: scenarios
+    depends_on: *platform-ready
 
 volumes:
   pgdata:
   redisdata:
   miniodata:
+  gatewaydata:

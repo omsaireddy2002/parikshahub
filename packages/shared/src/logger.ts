@@ -9,7 +9,12 @@ import { currentTraceId } from './trace';
 type Level = 'debug' | 'info' | 'warn' | 'error';
 type Fields = Record<string, unknown>;
 
+const ORDER: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+// LOG_LEVEL=warn hides debug/info lines (used by the test runner to keep output readable).
+const minLevel = ORDER[(process.env.LOG_LEVEL as Level) ?? 'info'] ?? ORDER.info;
+
 function write(level: Level, msg: string, fields: Fields = {}): void {
+  if (ORDER[level] < minLevel) return;
   const line = {
     level,
     time: new Date().toISOString(), // wall-clock time on purpose: logs must not use the test clock
