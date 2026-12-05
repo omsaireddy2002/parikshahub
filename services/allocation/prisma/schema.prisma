@@ -173,3 +173,78 @@ model SeatAllocation {
   @@index([applicantId])
   @@map("seat_allocations")
 }
+
+// ---------------------------------------------------------------------------
+// Admit cards. Invariant 8: a replaced or withdrawn card shows as invalid
+// everywhere, including its QR code.
+// ---------------------------------------------------------------------------
+
+enum AdmitCardStatus {
+  PENDING // waiting to be rendered
+  GENERATED // PDF in object storage; the valid card
+  SUPERSEDED // replaced by a newer version (photo change, moved seat)
+  WITHDRAWN // the candidate no longer holds a seat
+}
+
+/// One version of one candidate's admit card. What is printed (name, centre,
+/// shift, seat, photo) is copied onto the row when the card is created, so the
+/// PDF and the QR check show exactly what was issued.
+model AdmitCard {
+  id                String          @id @default(uuid()) @db.Uuid
+  applicantId       String          @map("applicant_id") @db.Uuid
+  runId             String          @map("run_id") @db.Uuid
+  version           Int
+  status            AdmitCardStatus
+  /// Bulk generation: the batch and chunk this card belongs to (null for urgent single cards).
+  batchId           String?         @map("batch_id")
+  chunkNo           Int?            @map("chunk_no")
+  printedName       String          @map("printed_name")
+  centreId          String          @map("centre_id")
+  centreName        String          @map("centre_name")
+  districtCode      String          @map("district_code")
+  shift             Int
+  seatNumber        Int             @map("seat_number")
+  scribe            Boolean
+  /// The photo used for this version (object key in the photos bucket).
+  photoKey          String          @map("photo_key")
+  /// admit-cards bucket key: {applicantId}/v{version}.pdf (deterministic, so a retried upload overwrites).
+  objectKey         String?         @map("object_key")
+  createdAt         DateTime        @map("created_at")
+  generatedAt       DateTime?       @map("generated_at")
+  endedAt           DateTime?       @map("ended_at")
+  /// Why the card stopped being valid (SUPERSEDED / WITHDRAWN).
+  endReason         String?         @map("end_reason")
+  attempts          Int             @default(0)
+  lastError         String?         @map("last_error")
+
+  @@unique([applicantId, version])
+  @@index([batchId, chunkNo, status])
+  @@index([status, createdAt])
+  @@map("admit_cards")
+}
+
+/// A bulk generation run, created when an allocation run becomes ACTIVE.
+model AdmitCardBatch {
+  id         String   @id // "run-<runId>": deterministic, so job ids are too
+  runId      String   @map("run_id") @db.Uuid
+  total      Int
+  chunkSize  Int      @map("chunk_size")
+  chunkCount Int      @map("chunk_count")
+  createdAt  DateTime @map("created_at")
+
+  @@map("admit_card_batches")
+}
+
+/// Audit trail of photo changes (each one supersedes the current card).
+model PhotoChange {
+  id           BigInt   @id @default(autoincrement())
+  applicantId  String   @map("applicant_id") @db.Uuid
+  oldPhotoKey  String   @map("old_photo_key")
+  newPhotoKey  String   @map("new_photo_key")
+  oldCardId    String?  @map("old_card_id") @db.Uuid
+  newCardId    String?  @map("new_card_id") @db.Uuid
+  changedAt    DateTime @map("changed_at")
+
+  @@index([applicantId])
+  @@map("photo_changes")
+}

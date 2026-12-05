@@ -8,11 +8,19 @@
     "prisma:generate": "prisma generate",
     "migrate:deploy": "prisma migrate deploy",
     "start": "prisma migrate deploy && node dist/server.js",
-    "start:worker": "node dist/worker.js"
+    "start:worker": "node dist/worker.js",
+    "start:admit-card-worker": "node dist/admit-card-worker.js"
   },
   "dependencies": {
     "@pariksha/shared": "*",
     "@prisma/client": "6.19.3",
-    "prisma": "6.19.3"
+    "minio": "8.0.7",
+    "pdfkit": "0.17.2",
+    "prisma": "6.19.3",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@types/pdfkit": "0.17.2",
+    "@types/qrcode": "1.5.6"
   }
 }
