@@ -16,6 +16,8 @@ export function eventQueueName(service: ServiceName): string {
 export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
   // Foundation smoke test: proves the outbox -> relay -> queue -> consumer path.
   'system.ping': ['payments', 'allocation', 'scoring'],
+  ApplicationSubmitted: ['payments'], // payments creates the fee record
+  FeeSettled: ['allocation'], // allocation marks the application eligible
 };
 
 export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {

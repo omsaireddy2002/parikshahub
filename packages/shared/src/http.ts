@@ -23,7 +23,16 @@ export function createServiceApp(opts: {
   registerRoutes?: (app: Express) => void;
 }): Express {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  // Keep the exact request bytes: signatures (e.g. gateway callbacks) are
+  // computed over the raw body, not over re-serialised JSON.
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as RawBodyRequest).rawBody = buf;
+      },
+    }),
+  );
   app.use(traceMiddleware);
   app.use((req, res, next) => {
     const started = process.hrtime.bigint();
@@ -61,6 +70,22 @@ export function createServiceApp(opts: {
   });
 
   return app;
+}
+
+export type RawBodyRequest = Request & { rawBody?: Buffer };
+
+/**
+ * Guard for /internal/* endpoints (invariant checks used by the scenario
+ * runner). Callers must send x-internal-token matching INTERNAL_TOKEN. If
+ * INTERNAL_TOKEN is not set, the endpoints are closed entirely.
+ */
+export function requireInternalToken(req: Request, res: Response, next: NextFunction): void {
+  const expected = process.env.INTERNAL_TOKEN;
+  if (!expected || req.header('x-internal-token') !== expected) {
+    res.status(403).json({ error: 'forbidden' });
+    return;
+  }
+  next();
 }
 
 /** Close resources on SIGTERM/SIGINT so `docker compose stop` is clean. */

@@ -39,3 +39,37 @@ model ProcessedEvent {
   @@id([consumer, eventId])
   @@map("processed_events")
 }
+
+enum ApplicationStatus {
+  SUBMITTED // waiting for the exam fee to be settled
+  ELIGIBLE // fee paid or waived: can be allocated a seat
+}
+
+/// An applicant's application. Owned by the allocation service because
+/// district preferences, accessibility needs and application time are the
+/// inputs to seat allocation.
+model Application {
+  id               String            @id @default(uuid()) @db.Uuid
+  /// Optional client-supplied key so a retried submit does not create a second application.
+  idempotencyKey   String?           @unique @map("idempotency_key")
+  name             String
+  dateOfBirth      DateTime          @map("date_of_birth") @db.Date
+  /// Object-storage key of the applicant's photo (the image itself is never in the database).
+  photoKey         String            @map("photo_key")
+  /// Exactly 3 distinct district codes, most preferred first.
+  districtPrefs    String[]          @map("district_prefs")
+  needsGroundFloor Boolean           @default(false) @map("needs_ground_floor")
+  needsScribe      Boolean           @default(false) @map("needs_scribe")
+  feeWaiver        Boolean           @default(false) @map("fee_waiver")
+  /// Stamped by the server from the controllable clock; used as the allocation tie-breaker.
+  appliedAt        DateTime          @map("applied_at")
+  status           ApplicationStatus @default(SUBMITTED)
+  /// PAID or WAIVED, copied from the FeeSettled event.
+  feeStatus        String?           @map("fee_status")
+  feeSettledAt     DateTime?         @map("fee_settled_at")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  @@index([status, appliedAt])
+  @@map("applications")
+}
