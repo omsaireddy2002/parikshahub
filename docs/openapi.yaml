@@ -1,39 +1,218 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.1.0
-  description: Public, admin and department endpoints. Business endpoints are added as features are built.
+  version: 0.2.0
+  description: |
+    Public, admin, internal and simulator endpoints.
+
+    - Every request may send `x-trace-id`; it is reused (or generated) and echoed back,
+      and carried into every job and event the request causes.
+    - `/admin/*` and `/dev/*` exist only when `ENABLE_DEV_ROUTES=true` (local and demo).
+    - `/internal/*` requires `x-internal-token`.
+    - Money is always in paise (integer). ₹500 = 50000.
 servers:
   - url: http://localhost:3001
     description: payments
   - url: http://localhost:3002
     description: allocation
-  - url: http://localhost:3003
-    description: scoring
+  - url: http://localhost:4001
+    description: payment gateway simulator
 tags:
+  - name: Applications
+    description: allocation service
+  - name: Fees
+    description: payments service
+  - name: Gateway callbacks
+    description: payments service, called by the payment gateway
+  - name: Internal
+    description: invariant checks for the scenario runner (x-internal-token)
   - name: Operations
   - name: Dev only
     description: Mounted only when ENABLE_DEV_ROUTES=true.
+  - name: Gateway simulator
+    description: Stand-in for the real payment gateway (port 4001)
 paths:
+  /applications:
+    post:
+      tags: [Applications]
+      summary: Submit an application
+      description: |
+        Stores the application and emits `ApplicationSubmitted` in the same transaction.
+        `appliedAt` is set by the server. Send `Idempotency-Key` so a retried submit
+        returns the same application (200) instead of creating another (201).
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - $ref: '#/components/parameters/TraceId'
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplicationInput' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '200': { description: Same Idempotency-Key seen before; existing application returned, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '400': { description: Validation failed, content: { application/json: { schema: { $ref: '#/components/schemas/ValidationError' } } } }
+  /applications/{id}:
+    get:
+      tags: [Applications]
+      summary: Get an application (status becomes ELIGIBLE once the fee is settled)
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '400': { description: Not a UUID }
+        '404': { description: Not found }
+
+  /fees/{applicantId}/pay:
+    post:
+      tags: [Fees]
+      summary: Start or resume paying the exam fee
+      description: |
+        Safe to call repeatedly. Never opens a second gateway order while an earlier
+        one might still be paid: it first asks the gateway about every open order.
+      servers: [{ url: http://localhost:3001 }]
+      parameters:
+        - { name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Settled already, or an order to pay
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties: { status: { type: string, enum: [PAID, WAIVED] } }
+                  - $ref: '#/components/schemas/AwaitingPayment'
+        '404': { description: No fee yet (the ApplicationSubmitted event has not been processed); retry shortly }
+        '503': { description: Could not confirm an earlier attempt with the gateway; retry later }
+        '504':
+          description: Gateway timed out creating the order. The next call checks that order first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  merchantOrderId: { type: string, format: uuid }
+  /fees/{applicantId}:
+    get:
+      tags: [Fees]
+      summary: Fee status, every gateway order, and any refunds
+      servers: [{ url: http://localhost:3001 }]
+      parameters:
+        - { name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Fee' } } } }
+        '404': { description: Not found }
+
+  /gateway/callback:
+    post:
+      tags: [Gateway callbacks]
+      summary: Payment gateway callback (signed)
+      description: |
+        `x-gateway-signature` = hex HMAC-SHA256 of the raw request body with the shared
+        secret. Every callback is stored raw for audit, including rejected ones.
+        The gateway transaction id is the idempotency key: repeats return 200 with
+        outcome `duplicate` and change nothing.
+      servers: [{ url: http://localhost:3001 }]
+      parameters:
+        - { name: x-gateway-signature, in: header, required: true, schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GatewayCallback' }
+      responses:
+        '200':
+          description: Accepted (applied, or recognised as a duplicate)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome:
+                    type: string
+                    enum: [settled, duplicate, refund_requested, amount_mismatch, unknown_order, order_failed, no_change, ignored_malformed]
+        '401': { description: Bad or missing signature; nothing applied }
+
+  /internal/invariants:
+    get:
+      tags: [Internal]
+      summary: Payments invariant checks (invariant 1)
+      servers: [{ url: http://localhost:3001 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Check results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { type: string }
+                  passed: { type: boolean }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        passed: { type: boolean }
+                        violations: { type: array, items: { type: object } }
+        '403': { description: Missing or wrong token }
+
   /health:
     get:
       tags: [Operations]
       summary: Checks this service's own database and Redis
       responses:
+        '200': { description: All dependencies reachable, content: { application/json: { schema: { $ref: '#/components/schemas/Health' } } } }
+        '503': { description: At least one dependency is down, content: { application/json: { schema: { $ref: '#/components/schemas/Health' } } } }
+
+  /admin/reconcile:
+    post:
+      tags: [Dev only]
+      summary: Run one reconciliation pass now (the worker runs it every 30s)
+      servers: [{ url: http://localhost:3001 }]
+      responses:
         '200':
-          description: All dependencies reachable
+          description: Summary
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Health' }
-        '503':
-          description: At least one dependency is down
+              schema:
+                type: object
+                properties:
+                  checked: { type: integer }
+                  settled: { type: integer }
+                  refundRequested: { type: integer }
+                  failed: { type: integer }
+                  stillOpen: { type: integer }
+                  errors: { type: integer }
+  /admin/process-refunds:
+    post:
+      tags: [Dev only]
+      summary: Send requested refunds to the gateway now (the worker runs it every 10s)
+      servers: [{ url: http://localhost:3001 }]
+      responses:
+        '200':
+          description: Summary
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Health' }
+              schema:
+                type: object
+                properties:
+                  refunded: { type: integer }
+                  failed: { type: integer }
   /admin/clock:
     get:
       tags: [Dev only]
-      summary: Current controllable time
+      summary: Current controllable time (any service; shared by all processes)
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Clock' } } } }
     post:
@@ -70,6 +249,133 @@ paths:
                 properties:
                   eventId: { type: string, format: uuid }
                   traceId: { type: string }
+
+  # ---------------- Payment gateway simulator (port 4001) ----------------
+  /orders:
+    post:
+      tags: [Gateway simulator]
+      summary: Create an order (idempotent on merchantOrderId)
+      servers: [{ url: http://localhost:4001 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [merchantOrderId, amountPaise, callbackUrl]
+              properties:
+                merchantOrderId: { type: string }
+                amountPaise: { type: integer }
+                customerRef: { type: string }
+                callbackUrl: { type: string }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { gatewayOrderId: { type: string }, status: { type: string } } } } } }
+  /orders/status:
+    get:
+      tags: [Gateway simulator]
+      summary: Order status by the merchant's order id
+      servers: [{ url: http://localhost:4001 }]
+      parameters:
+        - { name: merchantOrderId, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Known order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [CREATED, CAPTURED, FAILED] }
+                  gatewayOrderId: { type: string }
+                  gatewayTxnId: { type: string }
+                  amountPaise: { type: integer }
+        '404': { description: NOT_FOUND }
+  /orders/{gatewayOrderId}/capture:
+    post:
+      tags: [Gateway simulator]
+      summary: The applicant pays (capturing twice does not charge twice)
+      servers: [{ url: http://localhost:4001 }]
+      parameters:
+        - { name: gatewayOrderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Captured, content: { application/json: { schema: { type: object, properties: { status: { type: string }, gatewayTxnId: { type: string } } } } } }
+        '404': { description: Unknown order }
+  /orders/{gatewayOrderId}/fail:
+    post:
+      tags: [Gateway simulator]
+      summary: The applicant's payment is declined (sends payment.failed)
+      servers: [{ url: http://localhost:4001 }]
+      parameters:
+        - { name: gatewayOrderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Failed }
+        '409': { description: Order is not open }
+  /refunds:
+    post:
+      tags: [Gateway simulator]
+      summary: Refund a captured transaction (de-duplicated by idempotencyKey only)
+      servers: [{ url: http://localhost:4001 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [gatewayTxnId, amountPaise, idempotencyKey]
+              properties:
+                gatewayTxnId: { type: string }
+                amountPaise: { type: integer }
+                idempotencyKey: { type: string }
+      responses:
+        '201': { description: Refunded, content: { application/json: { schema: { type: object, properties: { refundId: { type: string }, status: { type: string } } } } } }
+        '404': { description: Unknown transaction }
+  /admin/faults:
+    get:
+      tags: [Gateway simulator]
+      summary: Current fault switches
+      servers: [{ url: http://localhost:4001 }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/GatewayFaults' } } } }
+    post:
+      tags: [Gateway simulator]
+      summary: Replace the fault switches (fields not sent go back to defaults)
+      servers: [{ url: http://localhost:4001 }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GatewayFaults' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/GatewayFaults' } } } }
+    delete:
+      tags: [Gateway simulator]
+      summary: Reset fault switches to defaults
+      servers: [{ url: http://localhost:4001 }]
+      responses:
+        '200': { description: OK }
+  /admin/release-delayed:
+    post:
+      tags: [Gateway simulator]
+      summary: Deliver every held ("late") callback now
+      servers: [{ url: http://localhost:4001 }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { released: { type: integer } } } } } }
+  /admin/ledger:
+    get:
+      tags: [Gateway simulator]
+      summary: Captures and refunds per customer (the money as the gateway sees it)
+      servers: [{ url: http://localhost:4001 }]
+      parameters:
+        - { name: customerRef, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: OK }
+  /admin/reset:
+    post:
+      tags: [Gateway simulator]
+      summary: Wipe all simulator state
+      servers: [{ url: http://localhost:4001 }]
+      responses:
+        '200': { description: OK }
+
 components:
   parameters:
     TraceId:
@@ -79,6 +385,96 @@ components:
       description: Optional. Reused if sent, otherwise generated; always echoed in the response.
       schema: { type: string }
   schemas:
+    ApplicationInput:
+      type: object
+      required: [name, dateOfBirth, photoKey, districtPrefs]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        dateOfBirth: { type: string, format: date }
+        photoKey: { type: string, description: Object storage key of the photo }
+        districtPrefs:
+          type: array
+          minItems: 3
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, pattern: '^D(0[1-9]|[12][0-9]|30)$' }
+        accessibility:
+          type: object
+          properties:
+            groundFloor: { type: boolean }
+            scribe: { type: boolean }
+        feeWaiver: { type: boolean }
+    Application:
+      allOf:
+        - $ref: '#/components/schemas/ApplicationInput'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            appliedAt: { type: string, format: date-time }
+            status: { type: string, enum: [SUBMITTED, ELIGIBLE] }
+            feeStatus: { type: string, nullable: true, enum: [PAID, WAIVED] }
+            feeSettledAt: { type: string, format: date-time, nullable: true }
+    ValidationError:
+      type: object
+      properties:
+        error: { type: string }
+        details: { type: array, items: { type: string } }
+    AwaitingPayment:
+      type: object
+      properties:
+        status: { type: string, enum: [AWAITING_PAYMENT] }
+        merchantOrderId: { type: string, format: uuid }
+        gatewayOrderId: { type: string }
+        reused: { type: boolean, description: true when an existing open order was returned }
+    Fee:
+      type: object
+      properties:
+        applicantId: { type: string, format: uuid }
+        purpose: { type: string, enum: [EXAM_FEE] }
+        amountPaise: { type: integer }
+        status: { type: string, enum: [PENDING, PAID, FAILED, WAIVED] }
+        paidOrderId: { type: string, format: uuid, nullable: true }
+        settledAt: { type: string, format: date-time, nullable: true }
+        orders:
+          type: array
+          items:
+            type: object
+            properties:
+              merchantOrderId: { type: string, format: uuid }
+              gatewayOrderId: { type: string, nullable: true }
+              status: { type: string, enum: [CREATING, CREATED, CAPTURED, FAILED] }
+              gatewayTxnId: { type: string, nullable: true }
+              createdAt: { type: string, format: date-time }
+              callbacksReceived: { type: integer }
+        refunds:
+          type: array
+          items:
+            type: object
+            properties:
+              gatewayTxnId: { type: string }
+              merchantOrderId: { type: string, format: uuid }
+              amountPaise: { type: integer }
+              status: { type: string, enum: [REQUESTED, REFUNDED] }
+              reason: { type: string }
+    GatewayCallback:
+      type: object
+      required: [event, merchantOrderId]
+      properties:
+        event: { type: string, enum: [payment.captured, payment.failed] }
+        merchantOrderId: { type: string, format: uuid }
+        gatewayOrderId: { type: string }
+        gatewayTxnId: { type: string, nullable: true }
+        amountPaise: { type: integer }
+        customerRef: { type: string }
+        occurredAt: { type: string, format: date-time }
+    GatewayFaults:
+      type: object
+      properties:
+        createDelayMs: { type: integer, description: 'Respond this late to create order (-1 = never)' }
+        captureDelayMs: { type: integer, description: 'Respond this late to capture (-1 = never)' }
+        callbackCount: { type: integer, description: 'Send the success callback N times (0 = lost)' }
+        delayOneCallback: { type: boolean, description: Hold the last callback until release-delayed }
+        statusDisagree: { type: string, nullable: true, enum: [FAILED, CREATED, NOT_FOUND] }
     Health:
       type: object
       properties:
