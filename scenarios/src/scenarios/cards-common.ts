@@ -10,9 +10,9 @@ export function applicantCount(ctx: ScenarioContext): number {
 }
 
 /** Fresh seeded data, one allocation run to ACTIVE; returns the run. */
-export async function seedAndAllocate(ctx: ScenarioContext, applicants: number) {
+export async function seedAndAllocate(ctx: ScenarioContext, applicants: number, centres?: number) {
   const { client } = ctx;
-  const seeded = await client.seedAllocationData({ seed: ctx.seed, applicants, reset: true });
+  const seeded = await client.seedAllocationData({ seed: ctx.seed, applicants, centres, reset: true });
   if (seeded.status !== 200) throw new Error(`seed failed: ${seeded.status} ${JSON.stringify(seeded.body)}`);
   const started = await client.startAllocationRun();
   if (started.status !== 202) throw new Error(`allocation run not started: ${started.status} ${JSON.stringify(started.body)}`);

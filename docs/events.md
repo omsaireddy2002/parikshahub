@@ -80,7 +80,7 @@ Consumer rule: conditional update `WHERE status = 'SUBMITTED'`, so a late or rep
 | | |
 |---|---|
 | Producer | allocation (in the same transaction that writes the run's seats and makes it ACTIVE) |
-| Consumers | allocation (its own worker): issues the run's admit cards (withdraw / supersede / create PENDING, then enqueue chunks) |
+| Consumers | allocation (its own worker): issues the run's admit cards (withdraw / supersede / create PENDING, then enqueue chunks; for a run derived from a centre cancellation, the new cards go on the urgent queue instead) |
 | Queue | `allocation.events` |
 
 ```json
@@ -270,6 +270,27 @@ model's pointer; this event records and announces it.
 Notifications also records its own alerts directly (`DEPARTMENT_DELIVERY_FAILED`, audience CONTROLLER)
 when a department webhook has failed for 3 days.
 
+### CandidatesMoved v1
+
+| | |
+|---|---|
+| Producer | allocation worker, in the transaction that applies a centre cancellation (Scenario 3) |
+| Consumers | notifications: one CENTRE_CHANGE notification per moved candidate per channel (unique key with the cancellation id) |
+| Queue | `notifications.events` |
+
+```json
+{ "cancellationId": "…", "runId": "…", "centreId": "C003", "shift": null, "reason": "building declared unsafe",
+  "batchNo": 0, "batchCount": 1,
+  "moves": [ { "applicantId": "…", "rollNumber": "R100000123", "kind": "CENTRE_CANCELLED",
+               "from": { "centreId": "C003", "shift": 1, "seatNumber": 17 },
+               "to": { "centreId": "C011", "centreName": "Exam Centre C011", "districtCode": "D11", "shift": 1, "seatNumber": 642 } } ] }
+```
+
+Up to 1,000 moves per event. `kind` is `SEAT_RENUMBERED` for a candidate who keeps centre and shift but
+gets another seat number (to free a ground-floor seat). The same transaction also writes
+AllocationCompleted (the derived run; its consumer reissues only the moved candidates' cards, on the
+urgent queue) and SeatsAssigned (the derived run's whole roster, for scoring).
+
 ### system.ping v1
 
 Smoke test of the event path (`POST /dev/ping`, dev only). Producer: any service. Consumers: all.
@@ -283,9 +304,9 @@ Payload: `{}`.
 | `allocation.events` | outbox relays | allocation-worker | events for allocation | 4 |
 | `scoring.events` | outbox relays | scoring-worker | events for scoring | 4 |
 | `payments.maintenance` | BullMQ job schedulers | payments-worker | `reconcile` every 30s, `refunds` every 10s | 1 |
-| `allocation.runs` | allocation API (`POST /allocation/runs`) | allocation-worker | `allocate` `{ runId }`, priority BULK, jobId = runId | 1 (plus a DB advisory lock across workers) |
+| `allocation.runs` | allocation API (`POST /allocation/runs`, `POST /allocation/cancellations`) | allocation-worker | `allocate` `{ runId }`, priority BULK, jobId = runId; `cancel` `{ cancellationId }`, priority URGENT, jobId `cancel-{id}` | 1 (plus a DB advisory lock across workers) |
 | `admit-cards.bulk` | allocation-worker (after AllocationCompleted), sweeper | admit-card-worker | `chunk` `{ batchId, chunkNo }`, jobId `{batchId}-{chunkNo}`, 200 cards per chunk | `CARD_WORKER_CONCURRENCY` (2) per process, 4 cards in parallel per job |
-| `admit-cards.urgent` | allocation API (photo change), sweeper | admit-card-worker | `card` `{ cardId }`, jobId `card-{cardId}` | 1 reserved slot per process |
+| `admit-cards.urgent` | allocation API (photo change), AllocationCompleted consumer for a CANCELLATION run, sweeper | admit-card-worker | `card` `{ cardId }`, jobId `card-{cardId}` | 1 reserved slot per process |
 | `admit-cards.maintenance` | BullMQ job scheduler | admit-card-worker | `sweep` every 30s: re-enqueue chunks/cards still PENDING after a minute | 1 |
 | `scoring.ingest` | scoring API (each newly stored sheet), sweeper | scoring-worker | `ingest` `{ sheetId }`, jobId `ingest-{sheetId}` | 8 per process |
 | `scoring.rescore` | KeyRevised consumer, sweeper | scoring-worker | `rescore` `{ processId, chunkNo }`, jobId `rescore-{processId}-{chunkNo}` (64 chunks over 1,024 fixed hash buckets); sweep jobs `rescore-{processId}-sweep-{minute}` | 2 per process |

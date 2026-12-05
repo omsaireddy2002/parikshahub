@@ -4,7 +4,7 @@ The platform that takes a state recruitment exam from application to final selec
 centre allocation, admit cards, answer sheet scanning, scoring, answer key objections, result
 publication and notifications.
 
-> Status: scenarios 1, 2, 4-7, 10-14 and 16 run and pass; see the scenario table in
+> Status: scenarios 1-7, 10-14 and 16 run and pass; see the scenario table in
 > [docs/solution.md](docs/solution.md).
 >
 > **Runs locally; no public deployment.** Everything runs on one machine with Docker Compose, and the
@@ -80,11 +80,12 @@ platform, so this command starts it if it is not already up.
 
 ```sh
 docker compose run --rm scenarios list
-docker compose run --rm scenarios run all --seed 42                # 1, 2, 4-7, 10-14, 16 in turn, then a summary
+docker compose run --rm scenarios run all --seed 42                # 1-7, 10-14, 16 in turn, then a summary
 docker compose run --rm scenarios run all --seed 42 --applicants 3000   # the same, quicker
 docker compose run --rm scenarios run 1 --seed 42
 docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
 docker compose run --rm scenarios run 2 --seed 42 --scale full   # allocation, 9,00,000 applicants
+docker compose run --rm scenarios run 3 --seed 42                # a centre with ~900 candidates cancels; only they move
 docker compose run --rm scenarios run 4 --seed 42                # admit cards, a worker killed halfway
 docker compose run --rm scenarios run 5 --seed 42                # photo change jumps the bulk run
 docker compose run --rm scenarios run 6 --seed 42                # 5,000 status requests during generation

@@ -125,6 +125,9 @@ page, result lookup (roll number + date of birth, rate limited), published answe
 | 9 lakh notifications in 30 minutes vs SMS at 100/s | 9 lakh in 30 min needs 500/s; SMS alone at 100/s takes 2.5 h. Split by channel (DR29): 13% SMS at 80/s (1,17,000 in 24.4 min) and 87% WhatsApp at 500/s (7,83,000 in 26.1 min). Both finish inside 30 min with ~4-5 min left for fallbacks. Costs about 2.9x all-SMS (see operations.md). |
 | SMS accepted but no receipt: resend? | No. The vendor drops silently, so "no receipt" may also mean "delivered, receipt lost"; a resend risks a duplicate. After 2 minutes (controllable clock) the SMS is PRESUMED_DROPPED and the candidate gets WhatsApp instead. WhatsApp receipts are late, so it waits 10 minutes; a WhatsApp-first candidate with no receipt then gets SMS; a candidate with no receipt on both is reported unreached. |
 | Which selections does a department get? | The brief gives 3,200 posts across 40 departments but no allocation rule. Simplification (DR30): the top 3,200/9,00,000 of the merit list (at least 40) are dealt to DEPT-01..DEPT-40 round-robin in rank order. Every revision is sent, with `changedSincePrevious`. |
+| A centre cancels three days before the exam (Scenario 3): re-run the allocation? | No. A full re-run on the changed data re-orders everyone, so thousands of candidates far from that centre would get new seats and new cards three days before the exam, which is exactly "disturbing anyone else". A cancellation is an incremental, deterministic derivation (DR31): the affected candidates, in the allocation's own order, into seats that are still free; everyone else keeps their exact seat. Re-deriving from the same previous run and the same cancellation gives the identical result (checked by `POST /internal/allocation/cancellations/:id/rederive`). |
+| A moved candidate needs a ground-floor seat, but every ground-floor seat is taken | Ground-floor seats are numbers 1..N and the allocation hands them out in order, so in a busy centre they are taken, mostly by candidates who do not need them. Leaving the candidate without a seat breaks a hard constraint; a full re-run breaks "nobody else". Decision: the holder of the highest-numbered ground-floor seat who does not need it moves to the next free seat in the SAME centre and shift (only the seat number changes), gets a new card and a notice. In Scenario 3 at 20,000 candidates this touched 18 people for 848 moved. |
+| Moved candidates: keep their shift? | Yes when possible: inside each district the candidate's own shift is tried first, so their exam date and time do not change; another shift only if that shift is full there. |
 | Accessibility that cannot be met anywhere | The whole run fails with a report listing who could not be placed and why. An operator must add capacity (e.g. ground-floor seats) and re-run. |
 
 ## 3. Architecture diagram
@@ -367,13 +370,33 @@ harmless. *Trade-offs:* one department being down never delays the others, but a
 down blocks its own later revisions (on purpose: in-order delivery). Departments are told every
 revision, even unchanged ones (`changedSincePrevious: false`), so silence never means "unchanged".
 
+**DR31. A centre cancellation is a new run derived from the active one.** The controller cancels a
+centre (all shifts, or one) with a reason; a job on the allocation runs queue (same advisory lock as
+runs, priority URGENT) reads the active run's seats and runs a pure function, `relocate()`: the
+affected candidates in the allocation's own order (scribe, ground floor, others; application time;
+applicant id), each to their own district preferences then the fixed fallback order, own shift first,
+the centre/shift with the most free seats of the kind needed, the next free seat number; never over
+capacity, needs always met (with the ground-floor renumbering above). If anyone cannot be placed,
+nothing changes and the cancellation is FAILED with a report. Otherwise one transaction copies every
+unaffected seat unchanged into a new run (`kind = CANCELLATION`, `derived_from_run_id`), adds the new
+seats, validates (capacity, ground floor, scribes, nobody left at the cancelled centre), marks the
+centre/shifts cancelled (a later full run skips them), records each move in `seat_moves`, makes the run
+ACTIVE, and writes AllocationCompleted, SeatsAssigned (scoring's roster) and CandidatesMoved
+(notifications). The previous run stays as history. *Cards:* the AllocationCompleted consumer sees a
+CANCELLATION run, ends the moved candidates' cards with the move's reason (shown by the QR check) and
+puts each new card on the **urgent queue**, not in a bulk batch: a few hundred cards must not wait
+behind a 9-lakh bulk run three days before the exam, and the urgent queue already has a reserved
+consumer in every card worker (DR used by Scenario 5). *Trade-off:* the moved candidates do not get
+the seat a full re-run would have given them (the free seats left are what they get), and in a nearly
+full system they may end up outside their preferences, which the summary reports.
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
 |---|----------|--------|------|--------|
 | 1 | Gateway timeout, duplicate and late callbacks | Passes | `services/payments/test/payments.test.ts`, `scenarios/test/scenario1.test.ts` | `run 1` |
 | 2 | Allocation for 9 lakh, no overfill, accessibility met, re-run identical | Passes (small and full scale) | `services/allocation/test/algorithm.test.ts`, `services/allocation/test/allocation-run.test.ts`, `scenarios/test/scenario2.test.ts` | `run 2 [--scale full]` |
-| 3 | Centre cancelled three days before | Not started (the supersede/withdraw logic it needs is in place and tested) | | |
+| 3 | Centre cancelled three days before | Passes (20,000 candidates, 22 centres: 848 moved + 18 renumbered, cards urgent while the bulk run was at 40%, each notified once, re-derivation identical) | `services/allocation/test/relocate.test.ts`, `cancellation.test.ts`, `services/notifications/test/notifications.test.ts` | `run 3` |
 | 4 | Admit cards for 9 lakh, worker killed halfway, no gaps or duplicates | Passes (20,000 and 3,000; 9 lakh extrapolated, see operations) | `services/allocation/test/admit-cards.test.ts`, `scenarios/test/admit-card-scenarios.test.ts` | `run 4` |
 | 5 | Photo change regenerates one card ahead of the bulk run | Passes | same | `run 5` |
 | 6 | Thousands of status requests during generation | Passes | same | `run 6` |
@@ -388,7 +411,7 @@ revision, even unchanged ones (`changedSincePrevious: false`), so silence never 
 | 16 | Corrupt sheet image | Passes: parked as CORRUPT (DLQ, error log with trace ID), other sheets unaffected, alert shown to the scanning operator | `scan.test.ts`, `notifications.test.ts` | `run 16` |
 | 15, 17, 18 | | Not started (18, rebuilding the merit list, has its groundwork: archived revisions restore with a checksum check) | | |
 
-`docker compose run --rm scenarios run all` runs 1, 2, 4, 5, 6, 7, 10, 11, 12, 13, 14 and 16 in turn and prints a summary.
+`docker compose run --rm scenarios run all` runs 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14 and 16 in turn and prints a summary.
 
 ## 7. Known bugs and limitations
 
@@ -403,10 +426,12 @@ revision, even unchanged ones (`changedSincePrevious: false`), so silence never 
 - A capture whose amount differs from the order, or for an unknown order, is logged as an error
   for manual review and not settled automatically.
 - Fee state changes are not kept as a history table yet (orders, refunds and raw callbacks are).
-- One unexplained test failure (5 Dec): a single full-suite run failed right after the platform
-  was recreated, and which test failed was not captured. It did not reproduce in 18 later runs,
-  including 10 consecutive runs with `docker compose down`/`up` before runs 1 and 6. Possibly a
-  timing issue in the end-to-end tests while workers were still starting; watching for it.
+- Found and fixed (5 Dec, evening): a full-suite run failed "applies a duplicate success callback once"
+  with the fee still PENDING. Cause: the fee view read the fee and the callback counts in two separate
+  queries, so when both callbacks were applied between the two reads it showed "2 callbacks processed"
+  next to a stale status. The money was right; the view was inconsistent. Both are now read from one
+  repeatable-read snapshot. This is very likely the earlier failure (5 Dec, morning) that did not
+  reproduce in 18 runs and whose failing test was not captured.
 - Admit card endpoints have no authentication yet: anyone with a candidate's id can get their
   card's download link (invariant 10 not met yet). Ids are random UUIDs, which limits guessing but is not access control.
 - /verify reads Postgres directly (one primary-key lookup). It is not yet served from a read model

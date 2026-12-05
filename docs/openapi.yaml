@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Public, admin, internal and simulator endpoints.
 
@@ -1231,6 +1231,91 @@ paths:
       security: []
       responses:
         '200': { description: OK }
+  /allocation/cancellations:
+    post:
+      tags: [Allocation]
+      summary: Cancel a centre (every shift, or one shift) with a reason (Scenario 3). Role CONTROLLER.
+      description: |
+        Applied by the allocation worker as a run DERIVED from the active one: only the candidates at
+        that centre/shift move (plus anyone renumbered within their own centre/shift to free a
+        ground-floor seat); everyone else keeps their exact seat. Their old cards become INVALID, new
+        cards go on the urgent queue, and each moved candidate is notified once (CandidatesMoved).
+        If anyone cannot be placed, nothing changes and the cancellation is FAILED with a report.
+      servers: [{ url: http://localhost:3002 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [centreId, reason]
+              properties:
+                centreId: { type: string, example: C003 }
+                shift: { type: integer, enum: [1, 2, 3], description: omit for every shift }
+                reason: { type: string, minLength: 5 }
+      responses:
+        '202': { description: '{ id, centreId, shift, reason, status: QUEUED, requestedAt }' }
+        '400': { description: Missing reason or bad shift }
+        '404': { description: No such centre/shift }
+        '409': { description: Already cancelled, or no active allocation }
+    get:
+      tags: [Allocation]
+      summary: The latest 50 cancellations. Role CONTROLLER.
+      servers: [{ url: http://localhost:3002 }]
+      responses:
+        '200': { description: OK }
+  /allocation/cancellations/{id}:
+    get:
+      tags: [Allocation]
+      summary: One cancellation - status (QUEUED, COMPLETED, FAILED), previousRunId, runId, movedCount, summary (by preference, shift changed, renumbered) or the failure report. Role CONTROLLER.
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK }
+        '404': { description: Not found }
+  /allocation/cancellations/{id}/moves:
+    get:
+      tags: [Allocation]
+      summary: Who moved where, in pages (keyset on applicant id). Role CONTROLLER.
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: after, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, maximum: 5000, default: 1000 } }
+      responses:
+        '200': { description: '{ moves: [{ applicantId, kind: CENTRE_CANCELLED|SEAT_RENUMBERED, reason, fromCentreId, fromShift, fromSeat, toCentreId, toShift, toSeat, preferenceRank }], next }' }
+  /allocation/centres/load:
+    get:
+      tags: [Allocation]
+      summary: Candidates per centre in the active run (most first). Role CONTROLLER.
+      servers: [{ url: http://localhost:3002 }]
+      responses:
+        '200': { description: '{ runId, centres: [{ centreId, districtCode, candidates }] }' }
+        '404': { description: No active run }
+  /internal/allocation/cancellations/{id}/rederive:
+    post:
+      tags: [Internal]
+      summary: (allocation) Re-derive a cancellation from the same previous run and compare with what was stored
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '{ stored: { resultHash, movesHash, moved }, rederived: { ... }, identical }' }
+        '404': { description: No completed cancellation with this id }
+  /internal/allocation/runs/{id}/seats:
+    get:
+      tags: [Internal]
+      summary: (allocation) Every seat of a run, in pages (keyset on applicant id)
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: after, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, maximum: 20000, default: 10000 } }
+      responses:
+        '200': { description: '{ seats: [{ applicantId, centreId, shift, seatNumber }], next }' }
   /orders:
     post:
       tags: [Gateway simulator]

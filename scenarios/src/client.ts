@@ -227,6 +227,53 @@ export class Client {
     return this.call('POST', `${this.urls.payments}/admin/clock`, { now: nowIso });
   }
 
+  // ---- centre cancellations (Scenario 3) ----
+  cancelCentre(centreId: string, reason: string, shift?: number) {
+    return this.call('POST', `${this.urls.allocation}/allocation/cancellations`, { centreId, reason, shift });
+  }
+  getCancellation(id: string) {
+    return this.call('GET', `${this.urls.allocation}/allocation/cancellations/${id}`);
+  }
+  async cancellationMoves(id: string) {
+    const out: any[] = [];
+    let after: string | null = null;
+    do {
+      const r: HttpResult = await this.call('GET', `${this.urls.allocation}/allocation/cancellations/${id}/moves?limit=5000${after ? `&after=${after}` : ''}`);
+      out.push(...r.body.moves);
+      after = r.body.next;
+    } while (after);
+    return out;
+  }
+  rederiveCancellation(id: string) {
+    return this.call('POST', `${this.urls.allocation}/internal/allocation/cancellations/${id}/rederive`, undefined, { timeoutMs: 5 * 60_000 });
+  }
+  centreLoad() {
+    return this.call('GET', `${this.urls.allocation}/allocation/centres/load`);
+  }
+  /** Every seat of a run: applicantId -> "centre/shift/seat". */
+  async runSeats(runId: string) {
+    const out = new Map<string, string>();
+    let after: string | null = null;
+    do {
+      const r: HttpResult = await this.call('GET', `${this.urls.allocation}/internal/allocation/runs/${runId}/seats?limit=20000${after ? `&after=${after}` : ''}`, undefined, { timeoutMs: 60_000 });
+      for (const s of r.body.seats) out.set(s.applicantId, `${s.centreId}/${s.shift}/${s.seatNumber}`);
+      after = r.body.next;
+    } while (after);
+    return out;
+  }
+  /** Every card in a status: applicantId -> { cardId, version, verifyUrl, batchId }. */
+  async allCards(status: string) {
+    const out = new Map<string, { cardId: string; version: number; verifyUrl: string; batchId: string | null }>();
+    let after: string | undefined;
+    for (;;) {
+      const r = await this.listCards(status, after, 5000);
+      for (const c of r.body.cards) out.set(c.applicantId, c);
+      if (!r.body.next) break;
+      after = r.body.next;
+    }
+    return out;
+  }
+
   // ---- notifications ----
   notificationsReset() {
     return this.internal('POST', `${this.urls.notifications}/dev/notifications/reset`);
