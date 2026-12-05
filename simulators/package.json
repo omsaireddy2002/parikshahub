@@ -2,5 +2,14 @@
   "name": "@pariksha/simulators",
   "version": "0.1.0",
   "private": true,
-  "description": "Placeholder: payment gateway, SMS, WhatsApp, scanning hub and department simulators will live here."
+  "description": "Stand-ins for external parties (payment gateway now; SMS, WhatsApp, scanning hub, department later), with fault switches.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start:payment-gateway": "node dist/payment-gateway/server.js"
+  },
+  "dependencies": {
+    "@pariksha/shared": "*",
+    "express": "^5.3.0"
+  }
 }
