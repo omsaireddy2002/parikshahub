@@ -20,6 +20,8 @@ x-app-env: &app-env
   ENABLE_DEV_ROUTES: "true"
   # Guards /internal/* (invariant checks for the scenario runner). Dev value, not a secret.
   INTERNAL_TOKEN: dev-internal-token
+  # Signs and verifies access tokens (identity signs, every service verifies). Dev value, not a secret.
+  JWT_SECRET: dev-jwt-secret-change-me
 
 # Object storage (MinIO). Dev values, not secrets.
 x-s3-env: &s3-env
@@ -55,6 +57,7 @@ x-scenario-env: &scenario-env
   ALLOCATION_URL: http://allocation:3000
   SCORING_URL: http://scoring:3000
   RESULTS_URL: http://results:3000
+  IDENTITY_URL: http://identity:3000
   GATEWAY_URL: http://payment-gateway:4001
   HUB_URL: http://scanning-hub:4002
 
@@ -82,6 +85,8 @@ x-platform-ready: &platform-ready
     condition: service_healthy
   results-worker:
     condition: service_started
+  identity:
+    condition: service_healthy
 
 x-infra-ready: &infra-ready
   postgres:
@@ -207,6 +212,37 @@ services:
         condition: service_healthy
     healthcheck: *service-health
 
+  # Logins and roles: signs the access tokens every service verifies.
+  identity:
+    <<: *app
+    working_dir: /repo/services/identity
+    command: ["npm", "start"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: identity
+      PORT: "3000"
+      DATABASE_URL: postgresql://identity_svc:identity_svc@postgres:5432/identity_db
+    ports: ["3005:3000"]
+    depends_on: *infra-ready
+    healthcheck: *service-health
+
+  # One-shot: demo logins (one per role) and demo candidates. Safe to run again.
+  demo-seed:
+    <<: *app
+    restart: "no"
+    working_dir: /repo/scenarios
+    command: ["node", "dist/demo-seed.js"]
+    environment:
+      <<: [*app-env, *scenario-env]
+      SERVICE_NAME: demo-seed
+    depends_on:
+      identity:
+        condition: service_healthy
+      allocation:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+
   # ---------- Workers (separate processes, scale independently) ----------
   # Each waits for its service to be healthy, i.e. for migrations to have run.
   payments-worker:
@@ -318,6 +354,7 @@ services:
       test: ["CMD", "node", "-e", "fetch('http://localhost:4002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
   # ---------- Web UI ----------
+  # The web UI (static files) and the /api proxy to every service, on one origin.
   web:
     build:
       context: .
@@ -325,6 +362,19 @@ services:
     image: parikshahub-web:local
     restart: unless-stopped
     ports: ["8080:80"]
+    depends_on:
+      identity:
+        condition: service_healthy
+      allocation:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+      scoring:
+        condition: service_healthy
+      results:
+        condition: service_healthy
+      payment-gateway:
+        condition: service_healthy
 
   # ---------- Tests (not started by `up`; run with: docker compose run --rm tests) ----------
   tests:
