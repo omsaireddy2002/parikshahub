@@ -37,7 +37,7 @@ export async function checkAllocationInvariants(db: Db): Promise<InvariantCheck[
   // than NOT EXISTS, which probes the index once per applicant: 9 lakh probes
   // took over 12 s even on a warm cache.
   const q = <T = unknown[]>(sql: Promise<T>) => sql;
-  const [overCapacity, seatShared, seatCount, waiting, seatWithoutEligible, multipleSeats, needsNotMet, scribesOver] =
+  const [overCapacity, seatShared, seatCount, waiting, seatWithoutEligible, multipleSeats, needsNotMet, scribesOver, atCancelled] =
     await Promise.all([
       q(db.$queryRaw<unknown[]>`
         SELECT s.centre_id, s.shift, count(*)::int AS allocated, max(s.seat_number) AS max_seat, cs.seats
@@ -84,6 +84,12 @@ export async function checkAllocationInvariants(db: Db): Promise<InvariantCheck[
           FROM seat_allocations s JOIN centre_shifts cs ON cs.centre_id = s.centre_id AND cs.shift = s.shift
          WHERE s.run_id = ${runId}::uuid AND s.needs_scribe
          GROUP BY s.centre_id, s.shift, cs.scribe_slots HAVING count(*) > cs.scribe_slots LIMIT 20`),
+      // Scenario 3: a cancelled centre/shift holds nobody in the active run.
+      q(db.$queryRaw<unknown[]>`
+        SELECT s.centre_id, s.shift, count(*)::int AS seated
+          FROM seat_allocations s JOIN centre_shifts cs ON cs.centre_id = s.centre_id AND cs.shift = s.shift
+         WHERE s.run_id = ${runId}::uuid AND cs.cancelled_at IS NOT NULL
+         GROUP BY s.centre_id, s.shift LIMIT 20`),
     ]);
 
   return [
@@ -97,6 +103,7 @@ export async function checkAllocationInvariants(db: Db): Promise<InvariantCheck[
     check('I3 every seat belongs to an eligible candidate', seatWithoutEligible),
     check('I3 every accessibility need is met (ground floor, scribe)', needsNotMet),
     check('I3 scribes per centre/shift within scribe slots', scribesOver),
+    check('I2 nobody is seated at a cancelled centre/shift', atCancelled),
     { name: `info: ${waiting[0].n} eligible candidate(s) are not in the active run and await the next run`, passed: true, violations: [] },
   ];
 }

@@ -9,7 +9,7 @@ export const prisma = new PrismaClient({ datasourceUrl: process.env.ALLOCATION_T
 
 export async function resetAllocationTables(): Promise<void> {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE admit_cards, admit_card_batches, photo_changes, seat_allocations, allocation_runs, centre_shifts, centres, districts, applications, outbox, processed_events`,
+    `TRUNCATE seat_moves, centre_cancellations, admit_cards, admit_card_batches, photo_changes, seat_allocations, allocation_runs, centre_shifts, centres, districts, applications, outbox, processed_events`,
   );
 }
 

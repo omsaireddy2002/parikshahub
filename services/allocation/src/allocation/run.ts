@@ -24,7 +24,7 @@ import { allocate, inputHash, resultHash, type ApplicantInput, type CentreShiftI
  * first, so a second run waits until the first has committed or rolled back.
  */
 
-const ALLOCATION_LOCK = 'parikshahub:allocation-run';
+export const ALLOCATION_LOCK = 'parikshahub:allocation-run';
 const INSERT_CHUNK = 10_000;
 const READ_PAGE = 50_000;
 /** Seats per SeatsAssigned event: 9 lakh seats = 900 events of about 70 KB. */
@@ -70,7 +70,8 @@ export async function readSnapshot(tx: Tx): Promise<{ applicants: ApplicantInput
     { centre_id: string; district_code: string; shift: number; seats: number; ground_floor_seats: number; scribe_slots: number }[]
   >`
     SELECT cs.centre_id, c.district_code, cs.shift, cs.seats, cs.ground_floor_seats, cs.scribe_slots
-      FROM centre_shifts cs JOIN centres c ON c.id = cs.centre_id`;
+      FROM centre_shifts cs JOIN centres c ON c.id = cs.centre_id
+     WHERE cs.cancelled_at IS NULL`; // a cancelled centre/shift takes nobody (Scenario 3)
   const centreShifts = rows.map((r) => ({
     centreId: r.centre_id,
     districtCode: r.district_code,
@@ -83,7 +84,7 @@ export async function readSnapshot(tx: Tx): Promise<{ applicants: ApplicantInput
 }
 
 /** Bulk insert with one parameter per column (unnest), 10,000 rows per statement. */
-async function insertPlacements(tx: Tx, runId: string, placements: Placement[], onChunk?: (inserted: number) => void) {
+export async function insertPlacements(tx: Tx, runId: string, placements: Placement[], onChunk?: (inserted: number) => void) {
   for (let i = 0; i < placements.length; i += INSERT_CHUNK) {
     const chunk = placements.slice(i, i + INSERT_CHUNK);
     await tx.$executeRaw`
@@ -218,25 +219,7 @@ export async function executeRun(db: Db, runId: string, opts: RunOptions = {}): 
 
         // The roster for other services (scoring needs each candidate's shift), in
         // the same transaction: it exists if and only if this run became ACTIVE.
-        const sorted = [...result.placements].sort((a, b) => (a.applicantId < b.applicantId ? -1 : a.applicantId > b.applicantId ? 1 : 0));
-        const batchCount = Math.ceil(sorted.length / SEATS_PER_EVENT);
-        const seatEvents = Array.from({ length: batchCount }, (_, batchNo) =>
-          createEvent<SeatsAssignedV1>({
-            type: EVENT_TYPES.SeatsAssigned,
-            version: 1,
-            producer: 'allocation',
-            payload: {
-              runId,
-              runCompletedAt: completedAt.toISOString(),
-              batchNo,
-              batchCount,
-              assignments: sorted
-                .slice(batchNo * SEATS_PER_EVENT, (batchNo + 1) * SEATS_PER_EVENT)
-                .map((p) => [p.applicantId, p.centreId, p.shift, p.seatNumber] as [string, string, number, number]),
-            },
-          }),
-        );
-        for (let i = 0; i < seatEvents.length; i += 100) await writeOutboxMany(tx, seatEvents.slice(i, i + 100));
+        await writeSeatsAssigned(tx, runId, completedAt, result.placements);
         logger.info('allocation completed', { runId, resultHash: outHash, ms: Date.now() - started });
       },
       { timeout: 30 * 60_000, maxWait: 60_000 },
@@ -255,6 +238,29 @@ export async function executeRun(db: Db, runId: string, opts: RunOptions = {}): 
     logger.error('allocation run failed', { runId, error: err.message, report: err.report });
     return 'failed';
   }
+}
+
+/** The whole roster of a run as SeatsAssigned events (1,000 seats each), into the outbox. */
+export async function writeSeatsAssigned(tx: Tx, runId: string, completedAt: Date, placements: readonly Placement[]) {
+  const sorted = [...placements].sort((a, b) => (a.applicantId < b.applicantId ? -1 : a.applicantId > b.applicantId ? 1 : 0));
+  const batchCount = Math.ceil(sorted.length / SEATS_PER_EVENT);
+  const seatEvents = Array.from({ length: batchCount }, (_, batchNo) =>
+    createEvent<SeatsAssignedV1>({
+      type: EVENT_TYPES.SeatsAssigned,
+      version: 1,
+      producer: 'allocation',
+      payload: {
+        runId,
+        runCompletedAt: completedAt.toISOString(),
+        batchNo,
+        batchCount,
+        assignments: sorted
+          .slice(batchNo * SEATS_PER_EVENT, (batchNo + 1) * SEATS_PER_EVENT)
+          .map((p) => [p.applicantId, p.centreId, p.shift, p.seatNumber] as [string, string, number, number]),
+      },
+    }),
+  );
+  for (let i = 0; i < seatEvents.length; i += 100) await writeOutboxMany(tx, seatEvents.slice(i, i + 100));
 }
 
 function countBy(items: string[]): Record<string, number> {

@@ -27,6 +27,11 @@ import type { Storage } from './storage';
  * Candidates whose seat did not change keep their card: a re-run that gives
  * the same result reissues nothing.
  *
+ * A run DERIVED from a centre cancellation (Scenario 3) moves a few hundred
+ * candidates three days before the exam: their old cards end with the move's
+ * own reason (shown by the QR check), and their new cards go on the URGENT
+ * queue, one job per card, so they never wait behind a bulk run.
+ *
  * The partial unique index (one PENDING/GENERATED card per candidate) means a
  * bug here would fail the transaction rather than create two valid cards.
  */
@@ -38,6 +43,8 @@ export async function onAllocationCompleted(
   if (event.version !== 1) throw new Error(`unsupported AllocationCompleted version ${event.version}`);
   const { runId } = event.payload as AllocationCompletedV1;
   const at = now();
+  const run = await tx.allocationRun.findUnique({ where: { id: runId }, select: { kind: true } });
+  const urgent = run?.kind === 'CANCELLATION';
   const batchId = `run-${runId}`;
   const chunkSize = deps.config.chunkSize;
 
@@ -53,12 +60,38 @@ export async function onAllocationCompleted(
 
   const superseded = await tx.$queryRaw<AdmitCard[]>`
     UPDATE admit_cards c
-       SET status = 'SUPERSEDED', ended_at = ${at}, end_reason = ${`seat changed in allocation run ${runId}`}
+       SET status = 'SUPERSEDED', ended_at = ${at},
+           end_reason = COALESCE((SELECT m.reason FROM seat_moves m WHERE m.run_id = ${runId}::uuid AND m.applicant_id = c.applicant_id),
+                                 ${`seat changed in allocation run ${runId}`})
       FROM seat_allocations s
      WHERE s.run_id = ${runId}::uuid AND s.applicant_id = c.applicant_id AND c.status IN ('PENDING', 'GENERATED')
        AND (c.centre_id, c.shift, c.seat_number) IS DISTINCT FROM (s.centre_id, s.shift, s.seat_number)
     RETURNING c.id, c.applicant_id AS "applicantId", c.version, c.status::text AS status, c.batch_id AS "batchId",
               c.chunk_no AS "chunkNo", c.object_key AS "objectKey", c.end_reason AS "endReason"`;
+
+  if (urgent) {
+    const cards = await tx.$queryRaw<AdmitCard[]>`
+      INSERT INTO admit_cards
+        (id, applicant_id, run_id, version, status, batch_id, chunk_no, printed_name, centre_id, centre_name,
+         district_code, shift, seat_number, scribe, photo_key, created_at)
+      SELECT gen_random_uuid(), s.applicant_id, ${runId}::uuid, COALESCE(v.max_version, 0) + 1, 'PENDING', NULL, NULL,
+             a.name, s.centre_id, ce.name, s.district_code, s.shift, s.seat_number, s.needs_scribe, a.photo_key, ${at}
+        FROM seat_allocations s
+        JOIN applications a ON a.id = s.applicant_id
+        JOIN centres ce ON ce.id = s.centre_id
+        LEFT JOIN (SELECT applicant_id, max(version) AS max_version FROM admit_cards GROUP BY applicant_id) v
+          ON v.applicant_id = s.applicant_id
+        LEFT JOIN (SELECT applicant_id FROM admit_cards WHERE status IN ('PENDING', 'GENERATED')) cur
+          ON cur.applicant_id = s.applicant_id
+       WHERE s.run_id = ${runId}::uuid AND cur.applicant_id IS NULL
+      RETURNING id, applicant_id AS "applicantId", version, status::text AS status, batch_id AS "batchId",
+                chunk_no AS "chunkNo", object_key AS "objectKey", end_reason AS "endReason"`;
+    await writeOutboxMany(tx, withdrawnEvents(withdrawn, at));
+    return async () => {
+      await deps.cache.writeMany([...withdrawn, ...superseded, ...cards].map(toRecord));
+      for (const card of cards) await enqueueUrgentCard(deps.queues, card.id); // the sweeper re-enqueues any missed
+    };
+  }
 
   const created = await tx.$executeRaw`
     INSERT INTO admit_cards
@@ -80,23 +113,24 @@ export async function onAllocationCompleted(
   if (created > 0) {
     await tx.admitCardBatch.create({ data: { id: batchId, runId, total: created, chunkSize, chunkCount, createdAt: at } });
   }
-  await writeOutboxMany(
-    tx,
-    withdrawn.map((c) =>
-      createEvent<AdmitCardWithdrawnV1>({
-        type: EVENT_TYPES.AdmitCardWithdrawn,
-        version: 1,
-        producer: 'allocation',
-        payload: { cardId: c.id, applicantId: c.applicantId, version: c.version, reason: c.endReason ?? 'withdrawn', withdrawnAt: at.toISOString() },
-      }),
-    ),
-  );
+  await writeOutboxMany(tx, withdrawnEvents(withdrawn, at));
 
   return async () => {
     // Ended cards first, so the status page never shows them as valid; then the jobs.
     await deps.cache.writeMany([...withdrawn, ...superseded].map(toRecord));
     if (chunkCount > 0) await enqueueBatch(deps.queues, batchId, chunkCount);
   };
+}
+
+function withdrawnEvents(withdrawn: AdmitCard[], at: Date) {
+  return withdrawn.map((c) =>
+    createEvent<AdmitCardWithdrawnV1>({
+      type: EVENT_TYPES.AdmitCardWithdrawn,
+      version: 1,
+      producer: 'allocation',
+      payload: { cardId: c.id, applicantId: c.applicantId, version: c.version, reason: c.endReason ?? 'withdrawn', withdrawnAt: at.toISOString() },
+    }),
+  );
 }
 
 const PNG = [0x89, 0x50, 0x4e, 0x47];

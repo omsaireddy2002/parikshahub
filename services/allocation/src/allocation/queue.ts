@@ -8,6 +8,8 @@ export const ALLOCATION_RUNS_QUEUE = 'allocation.runs';
 
 export interface RunJob {
   runId: string;
+  /** Set for a centre cancellation job (Scenario 3) instead of a full run. */
+  cancellationId?: string;
 }
 
 export function createRunsQueue(redis: Redis): Queue<TracedJobData<RunJob>> {
@@ -29,5 +31,7 @@ export async function requestRun(db: Db, queue: Queue<TracedJobData<RunJob>>) {
 export async function requeueStrandedRuns(db: Db, queue: Queue<TracedJobData<RunJob>>): Promise<number> {
   const stranded = await db.allocationRun.findMany({ where: { status: 'QUEUED' }, select: { id: true } });
   for (const { id } of stranded) await enqueue(queue, 'allocate', { runId: id }, { jobId: id, priority: PRIORITY.BULK });
-  return stranded.length;
+  const cancellations = await db.centreCancellation.findMany({ where: { status: 'QUEUED' }, select: { id: true } });
+  for (const { id } of cancellations) await enqueue(queue, 'cancel', { runId: '', cancellationId: id }, { jobId: `cancel-${id}`, priority: PRIORITY.URGENT });
+  return stranded.length + cancellations.length;
 }

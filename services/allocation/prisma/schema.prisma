@@ -112,6 +112,9 @@ model CentreShift {
   seats            Int
   groundFloorSeats Int              @map("ground_floor_seats")
   scribeSlots      Int              @map("scribe_slots")
+  /// Set when the controller cancels this centre/shift (Scenario 3): it takes no candidates any more.
+  cancelledAt      DateTime?        @map("cancelled_at")
+  cancelReason     String?          @map("cancel_reason")
   allocations      SeatAllocation[]
 
   @@id([centreId, shift])
@@ -132,6 +135,9 @@ model AllocationRun {
   id                     String              @id @default(uuid()) @db.Uuid
   status                 AllocationRunStatus
   active                 Boolean             @default(false)
+  /// FULL = the algorithm over a snapshot; CANCELLATION = derived from another run (previous seats + moves).
+  kind                   String              @default("FULL")
+  derivedFromRunId       String?             @map("derived_from_run_id") @db.Uuid
   attempts               Int                 @default(0)
   requestedAt            DateTime            @map("requested_at")
   startedAt              DateTime?           @map("started_at")
@@ -249,4 +255,50 @@ model PhotoChange {
 
   @@index([applicantId])
   @@map("photo_changes")
+}
+
+// ---------------------------------------------------------------------------
+// Centre cancellations (Scenario 3). A cancellation produces a new allocation
+// run DERIVED from the active one: the previous seats, minus the candidates
+// who must move, plus their new seats. The previous run stays as history.
+// ---------------------------------------------------------------------------
+
+model CentreCancellation {
+  id            String    @id @default(uuid()) @db.Uuid
+  centreId      String    @map("centre_id")
+  /// null = every shift of the centre
+  shift         Int?
+  reason        String
+  status        String // QUEUED | COMPLETED | FAILED
+  requestedAt   DateTime  @map("requested_at")
+  completedAt   DateTime? @map("completed_at")
+  /// The run that was active when the cancellation was applied, and the run it produced.
+  previousRunId String?   @map("previous_run_id") @db.Uuid
+  runId         String?   @map("run_id") @db.Uuid
+  movedCount    Int?      @map("moved_count")
+  summary       Json?
+
+  @@map("centre_cancellations")
+}
+
+/// One candidate's move in a derived run: from their previous seat to the new one.
+model SeatMove {
+  runId          String @map("run_id") @db.Uuid
+  applicantId    String @map("applicant_id") @db.Uuid
+  cancellationId String @map("cancellation_id") @db.Uuid
+  /// CENTRE_CANCELLED: their centre/shift was cancelled. SEAT_RENUMBERED: same centre and shift,
+  /// another seat number, to free a ground-floor seat for a moved accessibility candidate.
+  kind           String
+  reason         String
+  fromCentreId   String @map("from_centre_id")
+  fromShift      Int    @map("from_shift")
+  fromSeat       Int    @map("from_seat")
+  toCentreId     String @map("to_centre_id")
+  toShift        Int    @map("to_shift")
+  toSeat         Int    @map("to_seat")
+  preferenceRank Int?   @map("preference_rank")
+
+  @@id([runId, applicantId])
+  @@index([cancellationId])
+  @@map("seat_moves")
 }

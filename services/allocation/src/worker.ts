@@ -5,6 +5,7 @@ import { onAllocationCompleted } from './admit-cards/issue';
 import { createCardQueues } from './admit-cards/queues';
 import { StatusCache } from './admit-cards/status-cache';
 import { ALLOCATION_RUNS_QUEUE, createRunsQueue, requeueStrandedRuns, type RunJob } from './allocation/queue';
+import { executeCancellation } from './allocation/cancel';
 import { executeRun } from './allocation/run';
 import { onFeeSettled } from './applications';
 import { prisma, type Tx } from './db';
@@ -13,7 +14,7 @@ import { prisma, type Tx } from './db';
 // different command) so it can be scaled, stopped or killed on its own.
 //  - "allocation.events": event inbox (FeeSettled -> application ELIGIBLE;
 //                          AllocationCompleted -> create the run's admit cards)
-//  - "allocation.runs":   allocation runs (bulk, one at a time)
+//  - "allocation.runs":   allocation runs and centre cancellations (one at a time)
 
 const redis = createRedis();
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 4);
@@ -48,6 +49,10 @@ const runWorker = createWorker<RunJob>(
   ALLOCATION_RUNS_QUEUE,
   redis,
   async (job) => {
+    if (job.data.cancellationId) {
+      // Centre cancellation: a FAILED outcome is final (someone cannot be moved; see its report).
+      return executeCancellation(prisma, job.data.cancellationId);
+    }
     const outcome = await executeRun(prisma, job.data.runId);
     if (outcome === 'failed') {
       // The data cannot be allocated as it is: retrying gives the same answer.
@@ -59,7 +64,7 @@ const runWorker = createWorker<RunJob>(
 );
 runWorker.on('failed', (job, err) => {
   // Last attempt used up by crashes/errors: do not leave the run looking RUNNING forever.
-  if (job && job.attemptsMade >= (job.opts.attempts ?? 1) && !(err instanceof UnrecoverableError)) {
+  if (job && !job.data.cancellationId && job.attemptsMade >= (job.opts.attempts ?? 1) && !(err instanceof UnrecoverableError)) {
     void prisma.allocationRun
       .updateMany({ where: { id: job.data.runId, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'FAILED', summary: { error: err.message } } })
       .catch((e) => logger.error('could not mark run failed', { e }));

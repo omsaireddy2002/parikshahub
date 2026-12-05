@@ -1,5 +1,6 @@
 import type Redis from 'ioredis';
 import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, requireInternalToken, userOf } from '@pariksha/shared';
+import { CancellationRefused, rederive, requestCancellation } from './allocation/cancel';
 import { generateAllocationData } from './allocation/generator';
 import { checkAllocationInvariants } from './allocation/invariants';
 import { createRunsQueue, requestRun } from './allocation/queue';
@@ -127,6 +128,71 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
         res.json(runView(run));
       });
 
+      // ---------------- Centre cancellations (Scenario 3) ----------------
+
+      /** Cancel a centre (every shift, or { shift }) with a reason. Applied by the allocation worker. */
+      app.post('/allocation/cancellations', allow('CONTROLLER'), async (req, res) => {
+        try {
+          const c = await requestCancellation(db, runsQueue, req.body ?? {});
+          res.status(202).json(c);
+        } catch (err) {
+          if (err instanceof CancellationRefused) return void res.status(err.status).json({ error: err.message });
+          throw err;
+        }
+      });
+
+      app.get('/allocation/cancellations', allow('CONTROLLER'), async (_req, res) => {
+        res.json(await db.centreCancellation.findMany({ orderBy: { requestedAt: 'desc' }, take: 50 }));
+      });
+
+      app.get('/allocation/cancellations/:id', allow('CONTROLLER'), async (req, res) => {
+        if (!UUID.test(req.params.id)) return void res.status(400).json({ error: 'invalid id' });
+        const c = await db.centreCancellation.findUnique({ where: { id: req.params.id } });
+        if (!c) return void res.status(404).json({ error: 'not found' });
+        res.json(c);
+      });
+
+      /** Who moved where, in pages (keyset on applicant id). */
+      app.get('/allocation/cancellations/:id/moves', allow('CONTROLLER'), async (req, res) => {
+        if (!UUID.test(req.params.id)) return void res.status(400).json({ error: 'invalid id' });
+        const after = UUID.test(String(req.query.after ?? '')) ? String(req.query.after) : '00000000-0000-0000-0000-000000000000';
+        const limit = Math.min(5000, Math.max(1, Number(req.query.limit ?? 1000)));
+        const moves = await db.seatMove.findMany({ where: { cancellationId: String(req.params.id), applicantId: { gt: after } }, orderBy: { applicantId: 'asc' }, take: limit });
+        res.json({ moves, next: moves.length === limit ? moves[moves.length - 1].applicantId : null });
+      });
+
+      /** Re-derive a cancellation from the same previous run and compare with what was stored. */
+      app.post('/internal/allocation/cancellations/:id/rederive', requireInternalToken, async (req, res) => {
+        if (!UUID.test(String(req.params.id))) return void res.status(400).json({ error: 'invalid id' });
+        const r = await rederive(db, String(req.params.id));
+        if (!r) return void res.status(404).json({ error: 'no completed cancellation with this id' });
+        res.json(r);
+      });
+
+      /** Candidates per centre in the active run (to choose a centre to cancel). */
+      app.get('/allocation/centres/load', allow('CONTROLLER'), async (_req, res) => {
+        const active = await db.allocationRun.findFirst({ where: { active: true } });
+        if (!active) return void res.status(404).json({ error: 'no active allocation run' });
+        const rows = await db.$queryRaw<{ centre_id: string; district_code: string; candidates: number }[]>`
+          SELECT centre_id, min(district_code) AS district_code, count(*)::int AS candidates
+            FROM seat_allocations WHERE run_id = ${active.id}::uuid GROUP BY centre_id ORDER BY candidates DESC, centre_id`;
+        res.json({ runId: active.id, centres: rows.map((r) => ({ centreId: r.centre_id, districtCode: r.district_code, candidates: r.candidates })) });
+      });
+
+      /** Every seat of a run, in pages (keyset on applicant id): lets a tester compare two runs. */
+      app.get('/internal/allocation/runs/:id/seats', requireInternalToken, async (req, res) => {
+        if (!UUID.test(String(req.params.id))) return void res.status(400).json({ error: 'invalid id' });
+        const after = UUID.test(String(req.query.after ?? '')) ? String(req.query.after) : '00000000-0000-0000-0000-000000000000';
+        const limit = Math.min(20000, Math.max(1, Number(req.query.limit ?? 10000)));
+        const seats = await db.seatAllocation.findMany({
+          where: { runId: String(req.params.id), applicantId: { gt: after } },
+          orderBy: { applicantId: 'asc' },
+          take: limit,
+          select: { applicantId: true, centreId: true, shift: true, seatNumber: true },
+        });
+        res.json({ seats, next: seats.length === limit ? seats[seats.length - 1].applicantId : null });
+      });
+
       registerAdmitCardRoutes(app, db, opts.redis, opts.cards);
 
       /** Invariants 2, 3 and 8. ?checkObjects=true also HEADs every generated card's PDF in object storage. */
@@ -174,6 +240,8 @@ function runView(run: AllocationRun) {
     allocatedCount: run.allocatedCount,
     outsidePreferenceCount: run.outsidePreferenceCount,
     accessibilityCount: run.accessibilityCount,
+    kind: run.kind,
+    derivedFromRunId: run.derivedFromRunId,
     summary: run.summary,
   };
 }

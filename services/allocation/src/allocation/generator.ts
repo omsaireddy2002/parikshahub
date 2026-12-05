@@ -90,6 +90,15 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
         await tx.$executeRaw`DELETE FROM admit_cards WHERE applicant_id IN (SELECT id FROM applications WHERE source = 'GENERATED')`;
         await tx.$executeRaw`DELETE FROM photo_changes WHERE applicant_id IN (SELECT id FROM applications WHERE source = 'GENERATED')`;
         await tx.$executeRaw`DELETE FROM applications WHERE source = 'GENERATED'`;
+        // Allocation history goes too (it referred to the deleted applicants), and centres beyond
+        // the requested count are removed, so a smaller exam really has fewer centres.
+        await tx.$executeRaw`DELETE FROM seat_moves`;
+        await tx.$executeRaw`DELETE FROM centre_cancellations`;
+        await tx.$executeRaw`DELETE FROM seat_allocations`;
+        await tx.$executeRaw`DELETE FROM admit_card_batches`;
+        await tx.$executeRaw`DELETE FROM allocation_runs`;
+        await tx.$executeRaw`DELETE FROM centre_shifts WHERE NOT (centre_id = ANY(${centres.map((x) => x.id)}::text[]))`;
+        await tx.$executeRaw`DELETE FROM centres WHERE NOT (id = ANY(${centres.map((x) => x.id)}::text[]))`;
       }
       // Any data change invalidates the current allocation; a new run is needed.
       await tx.allocationRun.updateMany({ where: { active: true }, data: { active: false } });
@@ -105,7 +114,8 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
             FROM unnest(${centres.map((c) => c.id)}::text[], ${centres.map((c) => c.seats)}::int[],
                         ${centres.map((c) => c.groundFloorSeats)}::int[], ${centres.map((c) => c.scribeSlots)}::int[]) AS t(id, s, g, w)
           ON CONFLICT (centre_id, shift) DO UPDATE
-            SET seats = EXCLUDED.seats, ground_floor_seats = EXCLUDED.ground_floor_seats, scribe_slots = EXCLUDED.scribe_slots`;
+            SET seats = EXCLUDED.seats, ground_floor_seats = EXCLUDED.ground_floor_seats, scribe_slots = EXCLUDED.scribe_slots,
+                cancelled_at = NULL, cancel_reason = NULL`;
       }
 
       for (let start = 0; start < opts.applicants; start += INSERT_CHUNK) {

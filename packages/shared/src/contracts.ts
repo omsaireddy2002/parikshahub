@@ -20,6 +20,7 @@ export const EVENT_TYPES = {
   CandidatesRegistered: 'CandidatesRegistered',
   ResultPublished: 'ResultPublished',
   AlertRaised: 'AlertRaised',
+  CandidatesMoved: 'CandidatesMoved',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -175,4 +176,26 @@ export interface AlertRaisedV1 {
   message: string;
   details: Record<string, unknown>;
   raisedAt: string;
+}
+
+/**
+ * allocation -> notifications. A centre (or one of its shifts) was cancelled and
+ * these candidates have a new seat (Scenario 3). Up to 1,000 moves per event;
+ * every event of one cancellation carries the same cancellationId.
+ */
+export interface CandidatesMovedV1 {
+  cancellationId: string;
+  runId: string;
+  centreId: string;
+  shift: number | null; // null = every shift
+  reason: string;
+  batchNo: number;
+  batchCount: number;
+  moves: {
+    applicantId: string;
+    rollNumber: string;
+    kind: 'CENTRE_CANCELLED' | 'SEAT_RENUMBERED';
+    from: { centreId: string; shift: number; seatNumber: number };
+    to: { centreId: string; centreName: string; districtCode: string; shift: number; seatNumber: number };
+  }[];
 }

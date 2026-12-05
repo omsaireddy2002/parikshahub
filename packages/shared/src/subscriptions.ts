@@ -28,6 +28,7 @@ export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
   CandidatesRegistered: ['results'], // names, dates of birth and roll numbers for merit and lookups
   ResultPublished: ['notifications'], // candidate SMS/WhatsApp and department webhooks
   AlertRaised: ['notifications'], // recorded and shown to the right role
+  CandidatesMoved: ['notifications'], // a centre was cancelled: tell each moved candidate once
 };
 
 export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {
