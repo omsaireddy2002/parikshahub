@@ -92,17 +92,28 @@ export async function handleGatewayCallback(
 
 /** What the applicant (and helpdesk) sees about their fee. */
 export async function feeView(db: Db, applicantId: string) {
-  const fee = await db.fee.findUnique({
-    where: { applicantId_purpose: { applicantId, purpose: EXAM_FEE } },
-    include: { orders: { orderBy: { createdAt: 'asc' } }, refunds: { orderBy: { createdAt: 'asc' } } },
-  });
-  if (!fee) return null;
-  const callbackCounts = await db.gatewayCallback.groupBy({
-    by: ['merchantOrderId'],
-    // Count callbacks that have been fully applied (outcome set), not merely received.
-    where: { merchantOrderId: { in: fee.orders.map((o) => o.id) }, signatureValid: true, outcome: { not: null } },
-    _count: true,
-  });
+  // Both reads from ONE snapshot (repeatable read). Read separately, a callback
+  // applied between them showed "2 callbacks processed" next to a fee still
+  // PENDING: the cause of a rare test failure that once looked unexplained.
+  const read = await db.$transaction(
+    async (tx) => {
+      const fee = await tx.fee.findUnique({
+        where: { applicantId_purpose: { applicantId, purpose: EXAM_FEE } },
+        include: { orders: { orderBy: { createdAt: 'asc' } }, refunds: { orderBy: { createdAt: 'asc' } } },
+      });
+      if (!fee) return null;
+      const callbackCounts = await tx.gatewayCallback.groupBy({
+        by: ['merchantOrderId'],
+        // Count callbacks that have been fully applied (outcome set), not merely received.
+        where: { merchantOrderId: { in: fee.orders.map((o) => o.id) }, signatureValid: true, outcome: { not: null } },
+        _count: true,
+      });
+      return { fee, callbackCounts };
+    },
+    { isolationLevel: 'RepeatableRead' },
+  );
+  if (!read) return null;
+  const { fee, callbackCounts } = read;
   const callbacks = new Map(callbackCounts.map((c) => [c.merchantOrderId, c._count]));
   return {
     applicantId: fee.applicantId,
