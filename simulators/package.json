@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start:payment-gateway": "node dist/payment-gateway/server.js"
+    "start:payment-gateway": "node dist/payment-gateway/server.js",
+    "start:scanning-hub": "node dist/scanning-hub/server.js"
   },
   "dependencies": {
     "@pariksha/shared": "*",
