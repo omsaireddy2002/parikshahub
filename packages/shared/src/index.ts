@@ -6,7 +6,7 @@ export * from './events';
 export * from './http';
 export * from './logger';
 export * from './outbox';
-export * from './placeholder-photo';
+export * from './png';
 export * from './queues';
 export * from './random';
 export * from './redis';

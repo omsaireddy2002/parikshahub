@@ -21,6 +21,10 @@ export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
   AllocationCompleted: ['allocation'], // allocation's own worker creates the admit cards for the new run
   AdmitCardIssued: [], // notifications will subscribe (to come)
   AdmitCardWithdrawn: [], // notifications will subscribe (to come)
+  SeatsAssigned: ['scoring'], // scoring keeps its own roster (who sits which shift)
+  KeyRevised: ['scoring'], // the re-scoring process manager starts a process
+  ShiftRescored: ['scoring'], // the process manager moves on to normalisation
+  NormalisationCompleted: [], // results will subscribe (to come)
 };
 
 export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {

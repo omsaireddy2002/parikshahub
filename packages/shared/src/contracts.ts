@@ -13,6 +13,10 @@ export const EVENT_TYPES = {
   AllocationCompleted: 'AllocationCompleted',
   AdmitCardIssued: 'AdmitCardIssued',
   AdmitCardWithdrawn: 'AdmitCardWithdrawn',
+  SeatsAssigned: 'SeatsAssigned',
+  KeyRevised: 'KeyRevised',
+  ShiftRescored: 'ShiftRescored',
+  NormalisationCompleted: 'NormalisationCompleted',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -71,4 +75,47 @@ export interface AdmitCardWithdrawnV1 {
   version: number;
   reason: string;
   withdrawnAt: string; // ISO
+}
+
+/**
+ * allocation -> scoring. The roster of an allocation run that just became
+ * ACTIVE, split into batches of about 1,000 seats so no single message is
+ * huge. Scoring keeps its own roster from these (it never reads allocation's
+ * database). A run's roster is complete once all batchCount batches arrived.
+ * Each assignment is a compact tuple: [applicantId, centreId, shift, seatNumber].
+ */
+export interface SeatsAssignedV1 {
+  runId: string;
+  runCompletedAt: string; // ISO; orders rosters of different runs
+  batchNo: number; // 0-based
+  batchCount: number;
+  assignments: [string, string, number, number][];
+}
+
+/** scoring -> scoring (process manager). A new answer key version was published for a shift. */
+export interface KeyRevisedV1 {
+  keyVersionId: string;
+  shift: number;
+  version: number;
+  status: 'PROVISIONAL' | 'FINAL';
+  previousKeyVersionId: string | null;
+  reason: string;
+  publishedAt: string;
+}
+
+/** scoring -> scoring (process manager). Every scorable sheet of the shift is scored against keyVersionId. */
+export interface ShiftRescoredV1 {
+  processId: string;
+  keyVersionId: string;
+  shift: number;
+  sheetsScored: number;
+}
+
+/** scoring -> (results: to come). A new normalisation version exists; marks may have changed. */
+export interface NormalisationCompletedV1 {
+  normalisationVersionId: string;
+  version: number;
+  keyVersionIds: Record<string, string>; // shift -> key version used
+  candidates: number;
+  completedAt: string;
 }
