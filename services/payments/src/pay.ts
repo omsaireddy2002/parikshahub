@@ -33,8 +33,8 @@ export type PayResult =
  * The gateway calls happen while the fee row is locked. That is deliberate:
  * it serialises pay attempts per applicant, and the lock covers only one row.
  */
-export async function pay(db: Db, gateway: GatewayClient, config: PaymentsConfig, applicantId: string): Promise<PayResult> {
-  const fee = await db.fee.findUnique({ where: { applicantId_purpose: { applicantId, purpose: EXAM_FEE } } });
+export async function pay(db: Db, gateway: GatewayClient, config: PaymentsConfig, applicantId: string, what: { purpose: string; reference: string } = { purpose: EXAM_FEE, reference: '' }): Promise<PayResult> {
+  const fee = await db.fee.findUnique({ where: { applicantId_purpose_reference: { applicantId, purpose: what.purpose, reference: what.reference } } });
   if (!fee) return { kind: 'not_found' };
 
   return db.$transaction(
@@ -84,7 +84,9 @@ export async function pay(db: Db, gateway: GatewayClient, config: PaymentsConfig
         const created = await gateway.createOrder({
           merchantOrderId: order.id,
           amountPaise: order.amountPaise,
-          customerRef: applicantId,
+          // One customer reference per payable item, so the gateway's ledger groups each fee on its own
+          // (an applicant may pay the exam fee and several objections).
+          customerRef: fee.reference ? `${applicantId}/${fee.reference}` : applicantId,
           callbackUrl: config.callbackUrl,
         });
         await tx.gatewayOrder.update({ where: { id: order.id }, data: { status: 'CREATED', gatewayOrderId: created.gatewayOrderId } });

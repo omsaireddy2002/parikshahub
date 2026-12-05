@@ -1,10 +1,11 @@
 import type Redis from 'ioredis';
 import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, type RawBodyRequest } from '@pariksha/shared';
-import type { PaymentsConfig } from './config';
+import { EXAM_FEE, OBJECTION, type PaymentsConfig } from './config';
 import type { Db } from './db';
 import { UUID, feeView, handleGatewayCallback } from './fees';
 import type { GatewayClient } from './gateway';
 import { checkInvariants } from './invariants';
+import { objectionMoney } from './objections';
 import { pay } from './pay';
 import { processRefunds, reconcileStaleOrders } from './reconcile';
 
@@ -22,7 +23,11 @@ export function createPaymentsApp(opts: { db: Db; redis: Redis; gateway: Gateway
           res.status(400).json({ error: 'invalid applicantId' });
           return;
         }
-        const result = await pay(db, gateway, config, req.params.applicantId);
+        // Body { purpose: 'OBJECTION', reference: '{keyVersionId}:{question}' } pays an objection fee;
+        // no body pays the exam fee. Same flow, same safeguards against double charging.
+        const b = (req.body ?? {}) as { purpose?: unknown; reference?: unknown };
+        const what = b.purpose === OBJECTION && typeof b.reference === 'string' ? { purpose: OBJECTION, reference: b.reference } : { purpose: EXAM_FEE, reference: '' };
+        const result = await pay(db, gateway, config, String(req.params.applicantId), what);
         switch (result.kind) {
           case 'not_found':
             // Usually: the application was just submitted and the event has not arrived yet.
@@ -59,6 +64,22 @@ export function createPaymentsApp(opts: { db: Db; redis: Redis; gateway: Gateway
           return;
         }
         res.json(view);
+      });
+
+      /** The candidate's objection fees (one per question objected to), with refunds. */
+      app.get('/fees/:applicantId/objections', allow('CANDIDATE', 'FINANCE', 'HELPDESK'), ownApplicantOnly('applicantId'), async (req, res) => {
+        if (!UUID.test(String(req.params.applicantId))) return void res.status(400).json({ error: 'invalid applicantId' });
+        const fees = await db.fee.findMany({
+          where: { applicantId: String(req.params.applicantId), purpose: OBJECTION },
+          orderBy: { reference: 'asc' },
+          include: { refunds: { select: { kind: true, status: true, amountPaise: true, reason: true } } },
+        });
+        res.json(fees.map((f) => ({ reference: f.reference, amountPaise: f.amountPaise, status: f.status, refunds: f.refunds })));
+      });
+
+      /** FINANCE: objection money per question: fees, paid, decision, upheld refunds requested and sent. */
+      app.get('/finance/objections', allow('FINANCE', 'CONTROLLER'), async (_req, res) => {
+        res.json(await objectionMoney(db));
       });
 
       /** Called by the payment gateway. Signed with HMAC-SHA256 over the raw body. */

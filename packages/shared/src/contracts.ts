@@ -21,6 +21,9 @@ export const EVENT_TYPES = {
   ResultPublished: 'ResultPublished',
   AlertRaised: 'AlertRaised',
   CandidatesMoved: 'CandidatesMoved',
+  ObjectionFiled: 'ObjectionFiled',
+  ObjectionPaid: 'ObjectionPaid',
+  ObjectionDecided: 'ObjectionDecided',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -198,4 +201,44 @@ export interface CandidatesMovedV1 {
     from: { centreId: string; shift: number; seatNumber: number };
     to: { centreId: string; centreName: string; districtCode: string; shift: number; seatNumber: number };
   }[];
+}
+
+/**
+ * scoring -> payments. A candidate objected to questions of their shift's
+ * provisional key (Scenario 9). Payments creates one ₹100 fee per question
+ * (reference "{keyVersionId}:{question}"). Only questions newly filed are listed.
+ */
+export interface ObjectionFiledV1 {
+  applicantId: string;
+  keyVersionId: string;
+  shift: number;
+  questions: number[];
+  filedAt: string;
+}
+
+/**
+ * payments -> scoring. An objection fee was paid. A separate type from
+ * FeeSettled on purpose: FeeSettled means "exam fee paid, make the applicant
+ * eligible", and no consumer must mistake an objection for that.
+ */
+export interface ObjectionPaidV1 {
+  applicantId: string;
+  keyVersionId: string;
+  question: number;
+  amountPaise: number;
+  gatewayTxnId: string;
+  paidAt: string;
+}
+
+/**
+ * scoring -> payments. The subject expert decided one question; the decision
+ * applies to every objection on it. UPHELD: every paid objection is refunded
+ * exactly once. REJECTED: nothing is refunded. Decisions are final.
+ */
+export interface ObjectionDecidedV1 {
+  keyVersionId: string;
+  shift: number;
+  question: number;
+  decision: 'UPHELD' | 'REJECTED';
+  decidedAt: string;
 }

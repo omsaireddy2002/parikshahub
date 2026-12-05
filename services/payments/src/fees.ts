@@ -30,7 +30,7 @@ export async function onApplicationSubmitted(event: EventEnvelope, tx: Tx, confi
     skipDuplicates: true,
   });
   if (count === 1 && p.feeWaiver) {
-    const fee = await tx.fee.findUniqueOrThrow({ where: { applicantId_purpose: { applicantId: p.applicationId, purpose: EXAM_FEE } } });
+    const fee = await tx.fee.findUniqueOrThrow({ where: { applicantId_purpose_reference: { applicantId: p.applicationId, purpose: EXAM_FEE, reference: '' } } });
     await emitFeeSettled(tx, fee, 'WAIVED', null, at);
   }
 }
@@ -98,7 +98,7 @@ export async function feeView(db: Db, applicantId: string) {
   const read = await db.$transaction(
     async (tx) => {
       const fee = await tx.fee.findUnique({
-        where: { applicantId_purpose: { applicantId, purpose: EXAM_FEE } },
+        where: { applicantId_purpose_reference: { applicantId, purpose: EXAM_FEE, reference: '' } },
         include: { orders: { orderBy: { createdAt: 'asc' } }, refunds: { orderBy: { createdAt: 'asc' } } },
       });
       if (!fee) return null;

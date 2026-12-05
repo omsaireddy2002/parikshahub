@@ -1,4 +1,4 @@
-import { EVENT_TYPES, createEvent, logger, now, writeOutbox, type FeeSettledV1 } from '@pariksha/shared';
+import { EVENT_TYPES, createEvent, logger, now, writeOutbox, type FeeSettledV1, type ObjectionPaidV1 } from '@pariksha/shared';
 import type { Fee, FeeStatus } from '../generated/prisma';
 import type { Tx } from './db';
 
@@ -36,8 +36,18 @@ export async function lockFee(tx: Tx, feeId: string): Promise<Fee> {
   return tx.fee.findUniqueOrThrow({ where: { id: feeId } });
 }
 
-/** Write FeeSettled to the outbox, in the same transaction as the status change. */
+/**
+ * Write the settlement event to the outbox, in the same transaction as the status change:
+ * FeeSettled for the exam fee (allocation makes the applicant eligible), ObjectionPaid for an
+ * objection (scoring counts it). Separate types, so no consumer can mistake one for the other.
+ */
 export async function emitFeeSettled(tx: Tx, fee: Fee, status: 'PAID' | 'WAIVED', gatewayTxnId: string | null, settledAt: Date) {
+  if (fee.purpose === 'OBJECTION') {
+    const [keyVersionId, question] = fee.reference.split(':');
+    const paid: ObjectionPaidV1 = { applicantId: fee.applicantId, keyVersionId, question: Number(question), amountPaise: fee.amountPaise, gatewayTxnId: gatewayTxnId ?? '', paidAt: settledAt.toISOString() };
+    await writeOutbox(tx, createEvent({ type: EVENT_TYPES.ObjectionPaid, version: 1, producer: 'payments', payload: paid }));
+    return;
+  }
   const payload: FeeSettledV1 = {
     applicantId: fee.applicantId,
     purpose: 'EXAM_FEE',
@@ -106,7 +116,9 @@ export async function applyCapture(
   });
   if (settled) {
     await emitFeeSettled(tx, fee, 'PAID', input.gatewayTxnId, capturedAt);
-    logger.info('fee paid', { applicantId: fee.applicantId, orderId: order.id, source: input.source });
+    logger.info('fee paid', { applicantId: fee.applicantId, purpose: fee.purpose, orderId: order.id, source: input.source });
+    // An objection paid after its question was already upheld (late callback): refund it now.
+    if (fee.purpose === 'OBJECTION') await refundIfUpheld(tx, fee.id);
     return 'settled';
   }
 
@@ -128,6 +140,23 @@ async function requestRefund(tx: Tx, fee: Fee, orderId: string, gatewayTxnId: st
     skipDuplicates: true,
   });
   if (count === 1) logger.warn('extra charge detected, refund requested', { applicantId: fee.applicantId, orderId, gatewayTxnId, reason });
+}
+
+/**
+ * Refund an upheld objection's fee (the payment we kept), if its question is
+ * UPHELD and the fee is PAID. At most once per fee: the partial unique index
+ * refunds_one_upheld_per_fee and the unique gateway_txn_id both make a repeat a
+ * no-op, so this is safe from the decision consumer and from a late capture alike.
+ */
+export async function refundIfUpheld(tx: Tx, feeId: string): Promise<number> {
+  return tx.$executeRaw`
+    INSERT INTO refunds (id, fee_id, order_id, gateway_txn_id, amount_paise, reason, kind, status, created_at)
+    SELECT gen_random_uuid(), f.id, f.paid_order_id, f.gateway_txn_id, f.amount_paise,
+           'objection upheld (question ' || d.question || ')', 'OBJECTION_UPHELD', 'REQUESTED', ${now()}
+      FROM fees f
+      JOIN objection_decisions d ON f.reference = d.key_version_id::text || ':' || d.question
+     WHERE f.id = ${feeId}::uuid AND f.purpose = 'OBJECTION' AND f.status = 'PAID' AND d.decision = 'UPHELD'
+    ON CONFLICT DO NOTHING`;
 }
 
 /**

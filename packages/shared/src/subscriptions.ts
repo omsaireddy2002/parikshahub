@@ -29,6 +29,9 @@ export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
   ResultPublished: ['notifications'], // candidate SMS/WhatsApp and department webhooks
   AlertRaised: ['notifications'], // recorded and shown to the right role
   CandidatesMoved: ['notifications'], // a centre was cancelled: tell each moved candidate once
+  ObjectionFiled: ['payments'], // one ₹100 fee per question objected to
+  ObjectionPaid: ['scoring'], // the objection counts once paid
+  ObjectionDecided: ['payments'], // upheld: refund every paid objection on that question, once
 };
 
 export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {

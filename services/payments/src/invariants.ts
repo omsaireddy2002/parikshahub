@@ -29,10 +29,28 @@ export async function checkInvariants(db: Db): Promise<InvariantCheck[]> {
   const refundedTwice = await db.$queryRaw<unknown[]>`
     SELECT gateway_txn_id, count(*)::int AS refunds FROM refunds GROUP BY gateway_txn_id HAVING count(*) > 1`;
 
+  // The kept payment is refunded only for an objection whose question was upheld.
   const keptChargeRefunded = await db.$queryRaw<unknown[]>`
-    SELECT f.applicant_id::text, r.gateway_txn_id
+    SELECT f.applicant_id::text, f.purpose, f.reference, r.gateway_txn_id, r.kind
       FROM refunds r JOIN fees f ON f.id = r.fee_id
-     WHERE f.gateway_txn_id = r.gateway_txn_id`;
+      LEFT JOIN objection_decisions d ON f.reference = d.key_version_id::text || ':' || d.question
+     WHERE f.gateway_txn_id = r.gateway_txn_id
+       AND NOT (r.kind = 'OBJECTION_UPHELD' AND f.purpose = 'OBJECTION' AND d.decision = 'UPHELD')`;
+
+  // Scenario 9: every paid objection on an upheld question has exactly one upheld refund...
+  const upheldNotRefunded = await db.$queryRaw<unknown[]>`
+    SELECT f.applicant_id::text, f.reference, count(r.id)::int AS upheld_refunds
+      FROM fees f
+      JOIN objection_decisions d ON f.reference = d.key_version_id::text || ':' || d.question AND d.decision = 'UPHELD'
+      LEFT JOIN refunds r ON r.fee_id = f.id AND r.kind = 'OBJECTION_UPHELD'
+     WHERE f.purpose = 'OBJECTION' AND f.status = 'PAID'
+     GROUP BY f.applicant_id, f.reference HAVING count(r.id) <> 1 LIMIT 20`;
+  // ...and no objection is refunded unless its question was upheld.
+  const refundedNotUpheld = await db.$queryRaw<unknown[]>`
+    SELECT f.applicant_id::text, f.reference, d.decision
+      FROM refunds r JOIN fees f ON f.id = r.fee_id
+      LEFT JOIN objection_decisions d ON f.reference = d.key_version_id::text || ':' || d.question
+     WHERE r.kind = 'OBJECTION_UPHELD' AND d.decision IS DISTINCT FROM 'UPHELD' LIMIT 20`;
 
   const paidWithoutCapture = await db.$queryRaw<unknown[]>`
     SELECT f.applicant_id::text
@@ -45,9 +63,11 @@ export async function checkInvariants(db: Db): Promise<InvariantCheck[]> {
 
   const check = (name: string, violations: unknown[]): InvariantCheck => ({ name, passed: violations.length === 0, violations });
   return [
-    check('fee charged at most once per applicant (captures minus refunds)', overCharged),
+    check('each fee charged at most once (captures minus refunds)', overCharged),
     check('each charge refunded at most once', refundedTwice),
-    check('the kept payment is never refunded', keptChargeRefunded),
+    check('the kept payment is never refunded (except an upheld objection)', keptChargeRefunded),
+    check('every paid objection on an upheld question has exactly one refund', upheldNotRefunded),
+    check('no objection refunded unless its question was upheld', refundedNotUpheld),
     check('every PAID fee points at its captured order', paidWithoutCapture),
     check('no refunds waiting to be sent', refundsPending),
   ];

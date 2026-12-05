@@ -25,7 +25,7 @@ export async function createScratchTable(): Promise<void> {
 
 export async function resetTables(): Promise<void> {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE outbox, processed_events, test_business_rows, gateway_callbacks, refunds, gateway_orders, fees`,
+    `TRUNCATE outbox, processed_events, test_business_rows, gateway_callbacks, refunds, gateway_orders, fees, objection_decisions`,
   );
 }
 
@@ -53,6 +53,7 @@ export async function startPaymentsWithGateway() {
     callbackUrl: `${paymentsUrl}/gateway/callback`,
     gatewayHmacSecret: HMAC_SECRET,
     reconcileAfterMs: 15 * 60_000,
+    objectionFeePaise: 10_000,
   };
   // Short client timeout so "slow gateway" tests run fast.
   const gateway = new HttpGatewayClient(gatewayUrl, 500);

@@ -76,6 +76,8 @@ model Fee {
   id           String         @id @default(uuid()) @db.Uuid
   applicantId  String         @map("applicant_id") @db.Uuid
   purpose      String
+  /// What exactly is paid for within the purpose: "" for EXAM_FEE; "{keyVersionId}:{question}" for OBJECTION.
+  reference    String         @default("")
   amountPaise  Int            @map("amount_paise")
   status       FeeStatus
   /// The order whose capture we kept. Any other capture for this fee is refunded.
@@ -87,7 +89,9 @@ model Fee {
   orders       GatewayOrder[]
   refunds      Refund[]
 
-  @@unique([applicantId, purpose])
+  /// One exam fee per applicant; one objection payment per applicant + key version + question.
+  @@unique([applicantId, purpose, reference])
+  @@index([purpose, reference, status])
   @@map("fees")
 }
 
@@ -128,6 +132,9 @@ model Refund {
   gatewayTxnId    String       @unique @map("gateway_txn_id")
   amountPaise     Int          @map("amount_paise")
   reason          String
+  /// EXTRA_CHARGE: a charge we did not keep. OBJECTION_UPHELD: the kept objection fee, returned
+  /// because the objection was upheld (at most one per fee: partial unique index in the migration).
+  kind            String       @default("EXTRA_CHARGE")
   status          RefundStatus
   gatewayRefundId String?      @map("gateway_refund_id")
   attempts        Int          @default(0)
@@ -154,4 +161,16 @@ model GatewayCallback {
 
   @@index([merchantOrderId])
   @@map("gateway_callbacks")
+}
+
+/// Objection decisions as told by scoring (ObjectionDecided). Kept here so a
+/// payment that settles AFTER its question was upheld is still refunded.
+model ObjectionDecision {
+  keyVersionId String   @map("key_version_id") @db.Uuid
+  question     Int
+  decision     String // UPHELD | REJECTED
+  decidedAt    DateTime @map("decided_at")
+
+  @@id([keyVersionId, question])
+  @@map("objection_decisions")
 }
