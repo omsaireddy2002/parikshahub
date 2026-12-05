@@ -1,0 +1,41 @@
+// Schema for the allocation service. This service, and only this service, connects
+// to allocation_db. Other services learn about its data only through its events.
+
+generator client {
+  provider = "prisma-client-js"
+  // Each service generates its own client so the three schemas never collide.
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Events written in the same transaction as a business change, waiting for
+/// the outbox relay to publish them (packages/shared/src/outbox.ts).
+model OutboxEvent {
+  id          BigInt    @id @default(autoincrement())
+  eventId     String    @unique @map("event_id") @db.Uuid
+  type        String
+  version     Int
+  traceId     String    @map("trace_id")
+  envelope    Json
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([publishedAt, id])
+  @@map("outbox")
+}
+
+/// Events this service has already handled, per consumer, so duplicates and
+/// late re-deliveries are ignored (packages/shared/src/consumer.ts).
+model ProcessedEvent {
+  consumer    String
+  eventId     String   @map("event_id") @db.Uuid
+  eventType   String   @map("event_type")
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@id([consumer, eventId])
+  @@map("processed_events")
+}
