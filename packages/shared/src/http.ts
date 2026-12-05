@@ -21,13 +21,15 @@ export function createServiceApp(opts: {
   db: TransactionalClient;
   redis: Redis;
   registerRoutes?: (app: Express) => void;
+  /** Largest JSON body accepted (default 1 MB; scoring's 20,000-sheet manifests need more). */
+  jsonLimit?: string;
 }): Express {
   const app = express();
   // Keep the exact request bytes: signatures (e.g. gateway callbacks) are
   // computed over the raw body, not over re-serialised JSON.
   app.use(
     express.json({
-      limit: '1mb',
+      limit: opts.jsonLimit ?? '1mb',
       verify: (req, _res, buf) => {
         (req as RawBodyRequest).rawBody = buf;
       },
@@ -63,8 +65,16 @@ export function createServiceApp(opts: {
 
   opts.registerRoutes?.(app);
 
-  // Last-resort error handler: log with the trace ID, never leak internals.
+  // Last-resort error handler. Client errors raised by Express itself (body
+  // too large, malformed JSON) keep their 4xx status; anything else is a 500
+  // that is logged with the trace ID and never leaks internals.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status = (err as { status?: number }).status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      logger.warn('rejected request', { status, err: (err as Error).message });
+      res.status(status).json({ error: (err as Error).message });
+      return;
+    }
     logger.error('unhandled request error', { err });
     res.status(500).json({ error: 'internal error' });
   });

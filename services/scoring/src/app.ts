@@ -19,6 +19,7 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
     service: 'scoring',
     db,
     redis,
+    jsonLimit: '5mb', // a 20,000-sheet manifest is about 3 MB
     registerRoutes: (app) => {
       // ---------------- Scanning hubs ----------------
 
