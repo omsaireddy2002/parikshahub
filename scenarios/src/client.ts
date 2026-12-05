@@ -69,6 +69,44 @@ export class Client {
   getAllocationRun(runId: string) {
     return this.call('GET', `${this.urls.allocation}/allocation/runs/${runId}`);
   }
+  // ---- admit cards ----
+  getAdmitCard(applicantId: string, timeoutMs?: number) {
+    return this.call('GET', `${this.urls.allocation}/applications/${applicantId}/admit-card`, undefined, { timeoutMs });
+  }
+  admitCardProgress() {
+    return this.call('GET', `${this.urls.allocation}/admit-cards/progress`);
+  }
+  /** Upload a new photo (raw PNG bytes). */
+  async putPhoto(applicantId: string, png: Buffer): Promise<HttpResult> {
+    const res = await fetch(`${this.urls.allocation}/applications/${applicantId}/photo`, {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png', 'x-trace-id': this.traceId },
+      body: png,
+      signal: AbortSignal.timeout(10_000),
+    });
+    return { status: res.status, timedOut: false, body: await res.json() };
+  }
+  /**
+   * Open a QR code's verification URL. The QR holds the PUBLIC base URL; the
+   * runner sends the same path and query to allocation at its internal address.
+   */
+  verifyQr(qrUrl: string) {
+    const u = new URL(qrUrl);
+    return this.call('GET', `${this.urls.allocation}${u.pathname}${u.search}`);
+  }
+  /** Internal: one page of cards in a status, with their QR URLs. */
+  listCards(status: string, after?: string, limit = 2000) {
+    const q = new URLSearchParams({ status, limit: String(limit), ...(after ? { after } : {}) });
+    return this.call('GET', `${this.urls.allocation}/internal/admit-cards?${q}`, undefined, {
+      headers: { 'x-internal-token': this.urls.internalToken },
+    });
+  }
+  allocationInvariantsWithObjects() {
+    return this.call('GET', `${this.urls.allocation}/internal/invariants?checkObjects=true`, undefined, {
+      headers: { 'x-internal-token': this.urls.internalToken },
+      timeoutMs: 10 * 60_000,
+    });
+  }
   allocationInvariants() {
     return this.call('GET', `${this.urls.allocation}/internal/invariants`, undefined, {
       headers: { 'x-internal-token': this.urls.internalToken },

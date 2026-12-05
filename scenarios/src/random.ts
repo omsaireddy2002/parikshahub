@@ -24,7 +24,8 @@ export function makeApplicant(rng: Rng, overrides: Partial<ApplicantData> = {}):
   return {
     name: `${rng.pick(FIRST)} ${rng.pick(LAST)}`,
     dateOfBirth: `${year}-${month}-${day}`,
-    photoKey: `photos/demo-${rng.int(1, 999_999)}.jpg`,
+    // One of the 100 placeholder photos the allocation service uploads at start (never a real face).
+    photoKey: `generated/placeholder-${String(rng.int(0, 99)).padStart(3, '0')}.png`,
     districtPrefs: rng.sample(DISTRICTS, 3),
     accessibility: { groundFloor, scribe: groundFloor && rng.chance(0.3) },
     feeWaiver: rng.chance(0.2),
