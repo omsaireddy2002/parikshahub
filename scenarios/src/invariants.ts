@@ -5,7 +5,7 @@ import type { Report } from './report';
  * Check every invariant the system can currently report on, through its
  * documented interfaces. Run after every scenario.
  *
- * Invariants 2 and 3 come from allocation (GET /internal/invariants, active run).
+ * Invariants 2, 3 and 8 come from allocation, 4 and 5 from scoring (GET /internal/invariants).
  * Invariant 1 is checked twice, from two independent sources:
  *  - payments' own records (GET /internal/invariants), and
  *  - the money as the gateway saw it (simulator ledger): per applicant, at
@@ -34,6 +34,15 @@ export async function checkInvariants(client: Client, report: Report): Promise<v
   } else {
     for (const c of allocation.body.checks as { name: string; passed: boolean; violations: unknown[] }[]) {
       report.invariant(`[allocation] ${c.name}`, c.passed, c.violations.slice(0, 5));
+    }
+  }
+
+  const scoring = await client.scoringInvariants();
+  if (scoring.status !== 200) {
+    report.invariant('I4/I5 scoring invariants endpoint reachable', false, scoring);
+  } else {
+    for (const c of scoring.body.checks as { name: string; passed: boolean; violations: unknown[] }[]) {
+      report.invariant(`[scoring] ${c.name}`, c.passed, c.violations.slice(0, 5));
     }
   }
 

@@ -7,7 +7,9 @@
 export interface Endpoints {
   payments: string;
   allocation: string;
+  scoring: string;
   gateway: string;
+  hub: string;
   internalToken: string;
 }
 
@@ -15,7 +17,9 @@ export function endpointsFromEnv(): Endpoints {
   return {
     payments: process.env.PAYMENTS_URL ?? 'http://localhost:3001',
     allocation: process.env.ALLOCATION_URL ?? 'http://localhost:3002',
+    scoring: process.env.SCORING_URL ?? 'http://localhost:3003',
     gateway: process.env.GATEWAY_URL ?? 'http://localhost:4001',
+    hub: process.env.HUB_URL ?? 'http://localhost:4002',
     internalToken: process.env.INTERNAL_TOKEN ?? 'dev-internal-token',
   };
 }
@@ -112,6 +116,58 @@ export class Client {
       headers: { 'x-internal-token': this.urls.internalToken },
       timeoutMs: 5 * 60_000, // full passes over up to 9 lakh rows
     });
+  }
+
+  // ---- scoring ----
+  private internal(method: string, url: string, body?: unknown, timeoutMs?: number) {
+    return this.call(method, url, body, { headers: { 'x-internal-token': this.urls.internalToken }, timeoutMs });
+  }
+  scoringReset() {
+    return this.call('POST', `${this.urls.scoring}/dev/scoring/reset`);
+  }
+  scoringFaults(chunkDelayMs: number) {
+    return this.call('POST', `${this.urls.scoring}/dev/scoring/faults`, { chunkDelayMs });
+  }
+  rosterPage(after?: string) {
+    return this.internal('GET', `${this.urls.scoring}/internal/roster?limit=10000${after ? `&after=${after}` : ''}`);
+  }
+  scanBatchStatus(hubId: string, batchId: string) {
+    return this.call('GET', `${this.urls.scoring}/scan/batches/${hubId}/${batchId}`);
+  }
+  scanSummary() {
+    return this.internal('GET', `${this.urls.scoring}/internal/scan/summary`);
+  }
+  publishKey(body: { shift: number; status: 'PROVISIONAL' | 'FINAL'; reason: string; answers: unknown }) {
+    return this.internal('POST', `${this.urls.scoring}/keys`, body);
+  }
+  processByKey(keyVersionId: string) {
+    return this.call('GET', `${this.urls.scoring}/processes/by-key/${keyVersionId}`);
+  }
+  latestNormalisation() {
+    return this.call('GET', `${this.urls.scoring}/normalisation/latest`);
+  }
+  normalisationMarks(id: string) {
+    return this.internal('GET', `${this.urls.scoring}/internal/normalisation/${id}/marks`, undefined, 120_000);
+  }
+  marksChanges(applicantId: string) {
+    return this.call('GET', `${this.urls.scoring}/candidates/${applicantId}/marks-changes`);
+  }
+  reviewSheets() {
+    return this.call('GET', `${this.urls.scoring}/review/sheets`);
+  }
+  scoringInvariants(checkObjects = false) {
+    return this.internal('GET', `${this.urls.scoring}/internal/invariants${checkObjects ? '?checkObjects=true' : ''}`, undefined, 10 * 60_000);
+  }
+
+  // ---- scanning hub simulator ----
+  hubDefineBatch(body: Record<string, unknown>) {
+    return this.call('POST', `${this.urls.hub}/admin/batches`, body, { timeoutMs: 5 * 60_000 });
+  }
+  hubUpload(hubId: string, batchId: string, body: Record<string, unknown> = {}) {
+    return this.call('POST', `${this.urls.hub}/admin/batches/${hubId}/${batchId}/upload`, body, { timeoutMs: 60 * 60_000 });
+  }
+  hubAnswerKey(shift: number) {
+    return this.call('GET', `${this.urls.hub}/admin/answer-key/${shift}`);
   }
 
   // ---- payments ----

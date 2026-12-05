@@ -8,6 +8,9 @@ import * as scenario2 from './scenarios/scenario2';
 import * as scenario4 from './scenarios/scenario4';
 import * as scenario5 from './scenarios/scenario5';
 import * as scenario6 from './scenarios/scenario6';
+import * as scenario7 from './scenarios/scenario7';
+import * as scenario10 from './scenarios/scenario10';
+import * as scenario11 from './scenarios/scenario11';
 
 export interface RunOptions {
   /** 'small' (default) for quick runs and tests; 'full' for the brief's 9 lakh applicants. */
@@ -30,6 +33,9 @@ interface Scenario {
   run(ctx: ScenarioContext): Promise<void>;
 }
 
+/** What `run all` runs: the minimum level (1, 2, 4, 7, 10) plus every other scenario built. */
+export const ALL = [1, 2, 4, 5, 6, 7, 10, 11];
+
 /** Scenario number (as in the brief) -> implementation. */
 export const SCENARIOS: Record<number, Scenario> = {
   1: scenario1,
@@ -37,6 +43,9 @@ export const SCENARIOS: Record<number, Scenario> = {
   4: scenario4,
   5: scenario5,
   6: scenario6,
+  7: scenario7,
+  10: scenario10,
+  11: scenario11,
 };
 
 export interface RunResult {

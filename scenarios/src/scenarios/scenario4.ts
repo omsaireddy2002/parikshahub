@@ -33,7 +33,9 @@ export async function run(ctx: ScenarioContext): Promise<void> {
 
   const started = Date.now();
   const p0 = await batchProgressFor(client, run.runId);
-  report.step(`a PENDING card is created for every allocated candidate (${p0.total})`, p0.total === run.allocatedCount, p0);
+  // Candidates whose seat did not change keep their card, so new cards >= the freshly generated applicants;
+  // 'every seat has a current card' is checked by the I8 invariants below.
+  report.step(`a PENDING card is created for every newly seated candidate (${p0.total})`, p0.total >= applicants, p0);
 
   const victim = workers[0];
   const half = Math.floor(p0.total / 2);

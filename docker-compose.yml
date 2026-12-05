@@ -21,13 +21,16 @@ x-app-env: &app-env
   # Guards /internal/* (invariant checks for the scenario runner). Dev value, not a secret.
   INTERNAL_TOKEN: dev-internal-token
 
-# Object storage and admit card settings (allocation API and workers). Dev values, not secrets.
-x-cards-env: &cards-env
+# Object storage (MinIO). Dev values, not secrets.
+x-s3-env: &s3-env
   S3_ENDPOINT: http://minio:9000
-  # Presigned download links are signed for the host the BROWSER uses.
-  S3_PUBLIC_URL: http://localhost:9000
   S3_ACCESS_KEY: minioadmin
   S3_SECRET_KEY: minioadmin
+
+# Admit card settings (allocation API and workers). Dev values, not secrets.
+x-cards-env: &cards-env
+  # Presigned download links are signed for the host the BROWSER uses.
+  S3_PUBLIC_URL: http://localhost:9000
   QR_HMAC_SECRET: dev-qr-hmac-secret
   # Printed in every admit card's QR code.
   PUBLIC_BASE_URL: http://localhost:3002
@@ -50,7 +53,9 @@ x-service-health: &service-health
 x-scenario-env: &scenario-env
   PAYMENTS_URL: http://payments:3000
   ALLOCATION_URL: http://allocation:3000
+  SCORING_URL: http://scoring:3000
   GATEWAY_URL: http://payment-gateway:4001
+  HUB_URL: http://scanning-hub:4002
 
 # Everything the scenarios touch, up and ready.
 x-platform-ready: &platform-ready
@@ -66,6 +71,12 @@ x-platform-ready: &platform-ready
     condition: service_started
   admit-card-worker:
     condition: service_started
+  scoring:
+    condition: service_healthy
+  scoring-worker:
+    condition: service_started
+  scanning-hub:
+    condition: service_healthy
 
 x-infra-ready: &infra-ready
   postgres:
@@ -146,7 +157,7 @@ services:
     working_dir: /repo/services/allocation
     command: ["npm", "start"]
     environment:
-      <<: [*app-env, *cards-env]
+      <<: [*app-env, *s3-env, *cards-env]
       SERVICE_NAME: allocation
       PORT: "3000"
       DATABASE_URL: postgresql://allocation_svc:allocation_svc@postgres:5432/allocation_db
@@ -162,12 +173,15 @@ services:
     working_dir: /repo/services/scoring
     command: ["npm", "start"]
     environment:
-      <<: *app-env
+      <<: [*app-env, *s3-env]
       SERVICE_NAME: scoring
       PORT: "3000"
       DATABASE_URL: postgresql://scoring_svc:scoring_svc@postgres:5432/scoring_db
     ports: ["3003:3000"]
-    depends_on: *infra-ready
+    depends_on:
+      <<: *infra-ready
+      minio:
+        condition: service_healthy
     healthcheck: *service-health
 
   # ---------- Workers (separate processes, scale independently) ----------
@@ -189,7 +203,7 @@ services:
     working_dir: /repo/services/allocation
     command: ["npm", "run", "start:worker"]
     environment:
-      <<: [*app-env, *cards-env]
+      <<: [*app-env, *s3-env, *cards-env]
       SERVICE_NAME: allocation-worker
       # A full-scale run holds the 9 lakh-applicant snapshot and placements in memory (~1 GB).
       NODE_OPTIONS: --max-old-space-size=3072
@@ -210,7 +224,7 @@ services:
     # instead of being SIGKILLed after Docker's default 10 s and left for stalled-job recovery.
     stop_grace_period: 45s
     environment:
-      <<: [*app-env, *cards-env]
+      <<: [*app-env, *s3-env, *cards-env]
       SERVICE_NAME: admit-card-worker
       DATABASE_URL: postgresql://allocation_svc:allocation_svc@postgres:5432/allocation_db
     depends_on:
@@ -221,8 +235,12 @@ services:
     <<: *app
     working_dir: /repo/services/scoring
     command: ["npm", "run", "start:worker"]
+    # Two copies by default (Scenario 11 kills one mid-re-score); scale with --scale scoring-worker=N.
+    deploy:
+      replicas: 2
+    stop_grace_period: 45s
     environment:
-      <<: *app-env
+      <<: [*app-env, *s3-env]
       SERVICE_NAME: scoring-worker
       DATABASE_URL: postgresql://scoring_svc:scoring_svc@postgres:5432/scoring_db
     depends_on:
@@ -246,6 +264,24 @@ services:
       <<: *service-health
       test: ["CMD", "node", "-e", "fetch('http://localhost:4001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
+  scanning-hub:
+    <<: *app
+    working_dir: /repo/simulators
+    command: ["npm", "run", "start:scanning-hub"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: scanning-hub
+      PORT: "4002"
+      SCORING_URL: http://scoring:3000
+      KEY_SEED: "2026"
+    ports: ["4002:4002"]
+    depends_on:
+      scoring:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
   # ---------- Web UI ----------
   web:
     build:
@@ -267,9 +303,10 @@ services:
       - >
         npm run migrate:deploy -w @pariksha/payments &&
         DATABASE_URL=$$ALLOCATION_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/allocation &&
+        DATABASE_URL=$$SCORING_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/scoring &&
         npx vitest run
     environment:
-      <<: [*app-env, *scenario-env, *cards-env]
+      <<: [*app-env, *scenario-env, *s3-env, *cards-env]
       SERVICE_NAME: tests
       LOG_LEVEL: warn
       # Tests run against their own database, migrated with the payments schema
@@ -277,6 +314,7 @@ services:
       DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db
       # Allocation tests use their own schema in the same test database.
       ALLOCATION_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=allocation
+      SCORING_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=scoring
     # FAULT INJECTION ONLY: the end-to-end scenario tests kill and restart worker
     # containers through the Docker API (scenarios/src/docker.ts).
     volumes:
