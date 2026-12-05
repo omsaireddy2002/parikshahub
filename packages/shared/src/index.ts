@@ -7,6 +7,7 @@ export * from './http';
 export * from './logger';
 export * from './outbox';
 export * from './queues';
+export * from './random';
 export * from './redis';
 export * from './signing';
 export * from './subscriptions';

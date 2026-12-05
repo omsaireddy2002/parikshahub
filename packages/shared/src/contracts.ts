@@ -10,6 +10,7 @@
 export const EVENT_TYPES = {
   ApplicationSubmitted: 'ApplicationSubmitted',
   FeeSettled: 'FeeSettled',
+  AllocationCompleted: 'AllocationCompleted',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -27,4 +28,20 @@ export interface FeeSettledV1 {
   amountPaise: number; // 0 when waived
   gatewayTxnId: string | null;
   settledAt: string; // ISO
+}
+
+/**
+ * allocation -> (admit cards, notifications: to come). A seat allocation run
+ * finished and is now the ACTIVE allocation. Seats are read from allocation's
+ * API; the event carries the hashes so anyone can verify a re-run matches.
+ */
+export interface AllocationCompletedV1 {
+  runId: string;
+  inputHash: string; // sha256 of the snapshot (eligible applicants + centre capacities)
+  resultHash: string; // sha256 of the sorted (applicantId, centreId, shift, seatNumber) list
+  eligibleCount: number;
+  allocatedCount: number;
+  outsidePreferenceCount: number;
+  accessibilityCount: number;
+  completedAt: string; // ISO
 }

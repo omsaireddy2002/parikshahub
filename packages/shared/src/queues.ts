@@ -64,6 +64,14 @@ export async function enqueue<T extends object>(
 
 export interface WorkerOptions {
   concurrency?: number;
+  /**
+   * Long jobs (e.g. an allocation run): how long a job's lock lasts. BullMQ
+   * renews it while the worker is alive; if the worker dies, the job is
+   * considered stalled once the lock expires and is handed to another worker.
+   */
+  lockDuration?: number;
+  /** How many times a job may stall (worker died mid-job) before it is failed. */
+  maxStalledCount?: number;
 }
 
 /**
@@ -82,7 +90,12 @@ export function createWorker<T extends object>(
   const worker = new Worker<TracedJobData<T>>(
     queueName,
     (job) => runWithTrace(job.data.traceId ?? newTraceId(), () => processor(job)),
-    { connection, concurrency: options.concurrency ?? 1 },
+    {
+      connection,
+      concurrency: options.concurrency ?? 1,
+      ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
+      ...(options.maxStalledCount !== undefined ? { maxStalledCount: options.maxStalledCount } : {}),
+    },
   );
 
   worker.on('failed', (job, err) => {

@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "description": "Seeded scenario runner: drives the running system through its HTTP interfaces, injects faults, checks invariants.",
-  "bin": { "scenarios": "dist/cli.js" },
+  "bin": {
+    "scenarios": "dist/cli.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "scenarios": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@pariksha/shared": "*"
   }
 }
