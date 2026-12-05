@@ -20,7 +20,6 @@ export const options = {
   vus: Number(__ENV.VUS || 50),
   duration: __ENV.DURATION || '20s',
   summaryTrendStats: ['avg', 'p(50)', 'p(95)', 'p(99)', 'max'],
-  discardResponseBodies: true,
 };
 
 export function setup() {
@@ -36,7 +35,8 @@ export default function (candidates) {
   const headers = { 'content-type': 'application/json' };
   if (SOURCE === 'db') headers['x-results-source'] = 'db';
   const res = http.post(`${BASE}/results/lookup`, body, { headers });
-  const ok = wrongDob ? res.status === 404 : res.status === 200;
+  // A 200 must carry a published result (not 'not published yet').
+  const ok = wrongDob ? res.status === 404 : res.status === 200 && res.body.indexOf('"published":true') >= 0;
   unexpected.add(!ok);
   check(res, { 'expected status': () => ok });
 }
