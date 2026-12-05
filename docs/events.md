@@ -80,8 +80,8 @@ Consumer rule: conditional update `WHERE status = 'SUBMITTED'`, so a late or rep
 | | |
 |---|---|
 | Producer | allocation (in the same transaction that writes the run's seats and makes it ACTIVE) |
-| Consumers | none yet (admit cards and notifications will subscribe) |
-| Queue | none yet |
+| Consumers | allocation (its own worker): issues the run's admit cards (withdraw / supersede / create PENDING, then enqueue chunks) |
+| Queue | `allocation.events` |
 
 ```json
 {
@@ -99,6 +99,46 @@ Consumer rule: conditional update `WHERE status = 'SUBMITTED'`, so a late or rep
 The seats themselves are not in the event (9 lakh rows); consumers read them from allocation's API.
 Two runs on the same data carry the same `inputHash` and `resultHash`.
 
+Consumer rules: one transaction (15-minute timeout, as it may create 9 lakh cards). Candidates whose
+seat is unchanged keep their card, so a re-run with the same result issues nothing. The chunk jobs
+are enqueued after commit (deterministic job ids); a sweeper re-enqueues them if that step was lost.
+
+### AdmitCardIssued v1
+
+| | |
+|---|---|
+| Producer | allocation admit-card worker, in the same transaction that marks the card GENERATED (only the attempt that wins the conditional update emits it) |
+| Consumers | none yet (notifications will subscribe: "your admit card is ready" / "your card was reissued") |
+| Queue | none yet |
+
+```json
+{
+  "cardId": "0b8f…-uuid",
+  "applicantId": "8d1c…-uuid",
+  "version": 2,
+  "previousVersion": 1,
+  "runId": "5b0e…-uuid",
+  "centreId": "C117",
+  "shift": 2,
+  "issuedAt": "2026-12-05T12:00:00.000Z"
+}
+```
+
+`previousVersion` is set when the card replaces an earlier one (photo change, moved seat); that
+earlier version is already SUPERSEDED and its QR code answers INVALID. Exactly one event per card version.
+
+### AdmitCardWithdrawn v1
+
+| | |
+|---|---|
+| Producer | allocation worker, in the AllocationCompleted transaction, for candidates with no seat in the new run |
+| Consumers | none yet (notifications) |
+| Queue | none yet |
+
+```json
+{ "cardId": "…", "applicantId": "…", "version": 1, "reason": "no seat in allocation run 5b0e…", "withdrawnAt": "…" }
+```
+
 ### system.ping v1
 
 Smoke test of the event path (`POST /dev/ping`, dev only). Producer: any service. Consumers: all.
@@ -113,6 +153,9 @@ Payload: `{}`.
 | `scoring.events` | outbox relays | scoring-worker | events for scoring | 4 |
 | `payments.maintenance` | BullMQ job schedulers | payments-worker | `reconcile` every 30s, `refunds` every 10s | 1 |
 | `allocation.runs` | allocation API (`POST /allocation/runs`) | allocation-worker | `allocate` `{ runId }`, priority BULK, jobId = runId | 1 (plus a DB advisory lock across workers) |
+| `admit-cards.bulk` | allocation-worker (after AllocationCompleted), sweeper | admit-card-worker | `chunk` `{ batchId, chunkNo }`, jobId `{batchId}-{chunkNo}`, 200 cards per chunk | `CARD_WORKER_CONCURRENCY` (2) per process, 4 cards in parallel per job |
+| `admit-cards.urgent` | allocation API (photo change), sweeper | admit-card-worker | `card` `{ cardId }`, jobId `card-{cardId}` | 1 reserved slot per process |
+| `admit-cards.maintenance` | BullMQ job scheduler | admit-card-worker | `sweep` every 30s: re-enqueue chunks/cards still PENDING after a minute | 1 |
 
 Every queue has the same defaults (`packages/shared/src/queues.ts`):
 
@@ -132,9 +175,20 @@ lives; a killed worker's job is re-queued once the lock expires) and `maxStalled
 data cannot be allocated fails with `UnrecoverableError` (no retries: the answer would be the same)
 and goes to the DLQ; its report is stored on the run.
 
+`admit-cards.bulk` uses `lockDuration` 30s and `maxStalledCount` 5: a chunk whose worker is killed is
+re-queued about 30s later and the retry renders only the cards still PENDING. A chunk where some cards
+fail (e.g. a missing photo) finishes the others, then fails so the retry covers just the leftovers;
+the failing cards keep `last_error` and show as `failed` in the progress endpoint.
+
+Why a separate urgent queue instead of one queue with priorities: with priorities, an urgent card
+waits until some worker slot finishes its current bulk chunk (up to a whole chunk). A reserved
+urgent consumer in every worker process is idle almost always, so the card starts at once.
+Cost: one extra Redis connection per worker process.
+
 ## Dead-letter queues
 
-`payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`, `allocation.runs.dlq`.
+`payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`, `allocation.runs.dlq`,
+`admit-cards.bulk.dlq`, `admit-cards.urgent.dlq`, `admit-cards.maintenance.dlq`.
 Each entry: `{ queue, jobId, name, data, failedReason }`.
 
 ## Versioning

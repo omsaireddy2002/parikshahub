@@ -23,6 +23,19 @@
 - R10. The same data always produces exactly the same allocation, provably (input and result hashes).
 - R11. A crash mid-run never leaves a half-written allocation visible, and the retry gives the same answer.
 
+### Admit cards (Admit cards facts, invariant 8, scenarios 4-6)
+
+- R12. Every allocated candidate gets exactly one valid admit card (PDF with photo, centre, shift,
+  seat and a QR code), generated in the background for 9 lakh candidates.
+- R13. A worker dying mid-run loses nothing and duplicates nothing: no gaps, no second valid card.
+- R14. A changed photo regenerates only that candidate's card, ahead of any bulk run; the old card
+  becomes invalid (last year: thousands of cards with an old photo).
+- R15. Candidates can ask "where is my card?" at any time, including during generation, and get an
+  answer quickly without loading Postgres; downloads go straight to object storage.
+- R16. Anyone can check a card by scanning its QR code. A replaced or withdrawn card is INVALID
+  everywhere, including its printed QR code; a forged QR is rejected; nothing beyond what is printed
+  on the card is revealed.
+
 ## 2. Conflicts and open questions, and what we decided
 
 | Question | Decision |
@@ -38,6 +51,11 @@
 | Which centre inside a district? | The brief is silent. Most free seats (of the kind needed), ties by centre id then shift: spreads candidates evenly instead of filling centres one by one. |
 | Which shift? | Treated like a centre choice (each centre/shift is a slot). Candidates do not choose shifts. |
 | Applications with identical times | Final tie-breaker: applicant id. Arbitrary but fixed, so reruns agree. |
+| Allocation re-run: reissue every card? | No. Only candidates whose centre, shift or seat changed get a new version (old one SUPERSEDED); candidates with no seat any more are WITHDRAWN; everyone else keeps their card. Reissuing 9 lakh identical cards would flood candidates and notifications for nothing. |
+| A card is printed and then replaced: how can the paper copy become invalid? | The QR code holds only the card id, version and a signature; validity is decided at scan time from the database. A superseded card's QR answers INVALID with the reason and the current version number. |
+| What does /verify reveal? | Only what is printed on the card: name, centre, district, shift. Not the photo, date of birth or application details. |
+| Photo change while the card is still PENDING in a bulk run | Same as after generation: the pending card is superseded and version + 1 goes on the urgent queue; the bulk job skips the superseded card. |
+| A candidate's photo is missing from storage | New applications must reference a photo that already exists (checked at submit). If a photo is missing at render time the card is not generated (no card without a photo); it stays PENDING with last_error, counts as `failed` in progress, and the sweeper retries. |
 | Accessibility that cannot be met anywhere | The whole run fails with a report listing who could not be placed and why. An operator must add capacity (e.g. ground-floor seats) and re-run. |
 
 ## 3. Architecture diagram
@@ -53,7 +71,13 @@ To come.
 | scoring | (to come) | |
 
 Workers: `payments-worker` (ApplicationSubmitted consumer, reconciliation, refunds),
-`allocation-worker` (FeeSettled consumer, allocation runs). Each is a separate process from the same image.
+`allocation-worker` (FeeSettled and AllocationCompleted consumers, allocation runs), `admit-card-worker`
+(renders PDFs; 2 copies by default). Each is a separate process from the same image.
+
+Admit cards live in the allocation service: a card is the printed form of a seat, and it needs the
+applicant's name and photo key (applications) and the seat (allocation), both owned there. Rendering
+runs in its own worker container because it is CPU-heavy (about 30 ms of CPU per card) and must
+scale independently of the API and of allocation runs.
 
 Allocation runs live in the allocation service (not a separate service) because they read
 applications and centres, which allocation owns: a separate service would need a copy of 9 lakh
@@ -114,13 +138,50 @@ crash, instead of resuming; acceptable for a job that runs a handful of times pe
 ELIGIBLE applicants straight into allocation, marked `source = GENERATED`, with no fee in payments.
 It exists so allocation can be tested at 9 lakh without 9 lakh simulated payments.
 
+**DR10. Admit cards are created set-based, rendered per card, idempotently.** On AllocationCompleted
+three SQL statements withdraw, supersede and create PENDING cards (numbered into chunks of 200) in one
+transaction; then one job per chunk is enqueued with a deterministic id (`{batchId}-{chunkNo}`; BullMQ
+forbids `:`). Rendering a card: render, upload to `admit-cards/{applicantId}/v{version}.pdf`
+(deterministic, so a retry overwrites), then a conditional `UPDATE ... WHERE status = 'PENDING' AND
+version = n`; only the winner emits AdmitCardIssued. A partial unique index allows at most one
+PENDING/GENERATED card per candidate, so even a bug cannot create two valid cards. *Alternative:*
+claiming cards with `SELECT ... FOR UPDATE SKIP LOCKED` to avoid ever rendering a card twice; not
+needed, since double rendering is rare (only after a stalled job) and harmless.
+
+**DR11. Urgent cards get a dedicated queue with a reserved consumer.** Every admit-card worker process
+runs one consumer on `admit-cards.urgent` next to its bulk consumers. With a single queue and BullMQ
+priorities, an urgent job is picked first but still waits for a slot to free up, i.e. up to a whole
+chunk; the reserved slot starts it at once. Measured: see Scenario 5 in docs/operations.md.
+
+**DR12. Status read model in Redis, written with compare-and-set.** One hash per candidate with the
+card version and a status rank; a small Lua script only accepts newer versions or later states, so
+writes arriving out of order (a slow worker finishing v1 after the photo change created v2) can never
+show a stale card. Reads fall back to Postgres on a miss and refill the cache; `POST
+/internal/admit-cards/rebuild-status-cache` rebuilds it from `admit_cards`. Batch progress is one GROUP BY
+cached for 2 seconds. Downloads are presigned MinIO URLs (5 minutes), signed for the browser's host.
+
+**DR13. QR codes are signed, validity is looked up.** The QR URL carries card id, version and a
+truncated HMAC-SHA256 (128 bits). The signature stops forgery without a database hit; the status
+check makes replaced cards invalid immediately. *Alternative:* a fully self-contained signed QR
+(validity in the code itself); rejected because a printed card could then never be invalidated.
+
+**DR14. Fault injection through the Docker socket.** Scenario 4 must really kill a worker. The
+`scenarios` and `tests` containers mount `/var/run/docker.sock` and call the Docker Engine API
+(list, SIGKILL, start) with plain HTTP (`scenarios/src/docker.ts`). It is used for fault injection
+only, never to read or change system state. Mounting the socket gives those containers root-equivalent
+access to the host's Docker, which is acceptable for local test tooling and must never be done in production.
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
 |---|----------|--------|------|--------|
 | 1 | Gateway timeout, duplicate and late callbacks | Passes | `services/payments/test/payments.test.ts`, `scenarios/test/scenario1.test.ts` | `run 1` |
 | 2 | Allocation for 9 lakh, no overfill, accessibility met, re-run identical | Passes (small and full scale) | `services/allocation/test/algorithm.test.ts`, `services/allocation/test/allocation-run.test.ts`, `scenarios/test/scenario2.test.ts` | `run 2 [--scale full]` |
-| 3-18 | | Not started | | |
+| 3 | Centre cancelled three days before | Not started (the supersede/withdraw logic it needs is in place and tested) | | |
+| 4 | Admit cards for 9 lakh, worker killed halfway, no gaps or duplicates | Passes (20,000 and 3,000; 9 lakh extrapolated, see operations) | `services/allocation/test/admit-cards.test.ts`, `scenarios/test/admit-card-scenarios.test.ts` | `run 4` |
+| 5 | Photo change regenerates one card ahead of the bulk run | Passes | same | `run 5` |
+| 6 | Thousands of status requests during generation | Passes | same | `run 6` |
+| 7-18 | | Not started | | |
 
 ## 7. Known bugs and limitations
 
@@ -135,6 +196,15 @@ It exists so allocation can be tested at 9 lakh without 9 lakh simulated payment
   was recreated, and which test failed was not captured. It did not reproduce in 18 later runs,
   including 10 consecutive runs with `docker compose down`/`up` before runs 1 and 6. Possibly a
   timing issue in the end-to-end tests while workers were still starting; watching for it.
+- Admit card endpoints have no authentication yet: anyone with a candidate's id can get their
+  card's download link (invariant 10 not met yet). Ids are random UUIDs, which limits guessing but is not access control.
+- /verify reads Postgres directly (one primary-key lookup). It is not yet served from a read model
+  that survives the allocation database being down.
+- A chunk whose cards keep failing ends in the DLQ after 5 attempts; the sweeper cannot re-add it
+  while the failed job is kept (same job id). The cards stay PENDING with last_error and are visible
+  as `failed`; re-driving them is a manual step today.
+- Batch progress rate is computed from first to last generated card, so it understates speed right
+  after a worker restart and assumes the test clock is not moved during generation.
 - Every allocation run stores a full copy of the seats (9 lakh rows per run); old runs are not
   pruned yet.
 - Invariant 3 ("every eligible candidate holds a seat") is checked against the active run's own

@@ -44,16 +44,23 @@ docker compose run --rm scenarios list
 docker compose run --rm scenarios run 1 --seed 42
 docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
 docker compose run --rm scenarios run 2 --seed 42 --scale full   # allocation, 9,00,000 applicants
+docker compose run --rm scenarios run 4 --seed 42                # admit cards, a worker killed halfway
+docker compose run --rm scenarios run 5 --seed 42                # photo change jumps the bulk run
+docker compose run --rm scenarios run 6 --seed 42                # 5,000 status requests during generation
+# --applicants N overrides the size of any generated-data scenario
 ```
 
 The runner drives the system only through its HTTP endpoints, injects faults into the simulators,
 then checks every invariant and prints PASS/FAIL. It exits non-zero on any failure. The same seed
 generates the same applicants and choices; it prints a trace ID you can grep for in the logs.
 
+The `scenarios` and `tests` containers mount the Docker socket **for fault injection only**: Scenario 4
+really kills an admit-card worker container (SIGKILL) halfway through a batch, then restarts it.
+
 ## Scale, stop and kill components
 
 ```sh
-docker compose up -d --scale scoring-worker=3     # run 3 copies of a worker
+docker compose up -d --scale admit-card-worker=4  # run 4 copies of a worker (2 by default)
 docker compose kill payments-worker               # kill one component
 docker compose start payments-worker              # bring it back
 docker compose logs -f allocation-worker          # watch it

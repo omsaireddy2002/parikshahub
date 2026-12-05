@@ -22,6 +22,8 @@ tags:
     description: allocation service
   - name: Allocation
     description: allocation service (centres, seat allocation runs)
+  - name: Admit cards
+    description: allocation service (admit cards, QR verification)
   - name: Fees
     description: payments service
   - name: Gateway callbacks
@@ -97,6 +99,160 @@ paths:
                   preferenceRank: { type: integer, nullable: true, description: '1-3, or null when outside all preferences' }
                   outsidePreference: { type: boolean }
         '404': { description: No active run, or no seat for this applicant in it }
+  /applications/{id}/admit-card:
+    get:
+      tags: [Admit cards]
+      summary: Where is my admit card? (served from the Redis read model)
+      description: |
+        PENDING: how many cards are ahead and an estimate. GENERATED: a presigned
+        download link straight to object storage (expires; the API never streams
+        the PDF). SUPERSEDED/WITHDRAWN: the reason. Header x-read-source says
+        whether the answer came from the cache or the database.
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      status: { type: string, enum: [PENDING] }
+                      cardId: { type: string, format: uuid }
+                      version: { type: integer }
+                      priority: { type: string, enum: [BULK, URGENT] }
+                      cardsAhead: { type: integer, nullable: true }
+                      etaSeconds: { type: integer, nullable: true }
+                  - type: object
+                    properties:
+                      status: { type: string, enum: [GENERATED] }
+                      cardId: { type: string, format: uuid }
+                      version: { type: integer }
+                      downloadUrl: { type: string, description: Presigned MinIO URL }
+                      downloadUrlExpiresInSeconds: { type: integer }
+                  - type: object
+                    properties:
+                      status: { type: string, enum: [SUPERSEDED, WITHDRAWN] }
+                      cardId: { type: string, format: uuid }
+                      version: { type: integer }
+                      reason: { type: string }
+        '404': { description: 'NOT_ISSUED: no card yet' }
+  /applications/{id}/photo:
+    put:
+      tags: [Admit cards]
+      summary: Replace the applicant's photo
+      description: |
+        Raw PNG or JPEG body (max 2 MB, checked by magic number). Stored under a
+        content-addressed key. In one transaction the current card is SUPERSEDED
+        and version + 1 is created PENDING; it is rendered on the urgent queue,
+        ahead of any bulk run.
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          image/png: { schema: { type: string, format: binary } }
+          image/jpeg: { schema: { type: string, format: binary } }
+      responses:
+        '200':
+          description: Photo stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  photoKey: { type: string }
+                  unchanged: { type: boolean, description: Same photo as before; nothing reissued }
+                  newCard:
+                    type: object
+                    nullable: true
+                    properties:
+                      cardId: { type: string, format: uuid }
+                      version: { type: integer }
+                      status: { type: string, enum: [PENDING] }
+        '404': { description: Application not found }
+        '415': { description: Not a PNG or JPEG }
+  /verify:
+    get:
+      tags: [Admit cards]
+      summary: Public QR verification (what the QR code on every card opens)
+      description: |
+        VALID only for the current GENERATED version of a card. A superseded or
+        withdrawn card is INVALID with the reason; a tampered signature is INVALID
+        without details. Shows only what is printed on the card.
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: card, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: v, in: query, required: true, schema: { type: integer } }
+        - name: sig
+          in: query
+          required: true
+          description: base64url of the first 16 bytes of HMAC-SHA256(secret, "{card}.{v}")
+          schema: { type: string }
+      responses:
+        '200':
+          description: Verdict
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      result: { type: string, enum: [VALID] }
+                      cardId: { type: string, format: uuid }
+                      version: { type: integer }
+                      name: { type: string }
+                      centre: { type: string }
+                      districtCode: { type: string }
+                      shift: { type: integer }
+                  - type: object
+                    properties:
+                      result: { type: string, enum: [INVALID] }
+                      reason: { type: string }
+                      currentVersion: { type: integer }
+  /admit-cards/progress:
+    get:
+      tags: [Admit cards]
+      summary: Progress of the latest generation batch (cached 2 s)
+      servers: [{ url: http://localhost:3002 }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/BatchProgress' } } } }
+        '404': { description: No batch yet }
+  /admit-cards/batches/{batchId}/progress:
+    get:
+      tags: [Admit cards]
+      summary: Progress of one batch (batchId = "run-{allocationRunId}")
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/BatchProgress' } } } }
+        '404': { description: No such batch }
+  /internal/admit-cards:
+    get:
+      tags: [Internal]
+      summary: Page through cards with their QR URLs (scenario runner)
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [PENDING, GENERATED, SUPERSEDED, WITHDRAWN], default: GENERATED } }
+        - { name: after, in: query, schema: { type: string, format: uuid }, description: Card id cursor from the previous page }
+        - { name: limit, in: query, schema: { type: integer, default: 1000, maximum: 5000 } }
+      responses:
+        '200': { description: 'Page: { cards: [{ cardId, applicantId, version, status, batchId, verifyUrl }], next }' }
+  /internal/admit-cards/rebuild-status-cache:
+    post:
+      tags: [Internal]
+      summary: Rebuild the Redis status read model from admit_cards
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 'Rebuilt: { candidates, ms }' }
   /allocation/runs:
     post:
       tags: [Allocation]
@@ -218,7 +374,7 @@ paths:
   /internal/invariants:
     get:
       tags: [Internal]
-      summary: Invariant checks (payments - invariant 1; allocation - invariants 2 and 3 for the active run)
+      summary: 'Invariant checks (payments: 1; allocation: 2, 3 and 8). Allocation accepts ?checkObjects=true to HEAD every generated PDF'
       servers: [{ url: http://localhost:3001, description: payments }, { url: http://localhost:3002, description: allocation }]
       parameters:
         - { name: x-internal-token, in: header, required: true, schema: { type: string } }
@@ -460,6 +616,21 @@ components:
       description: Optional. Reused if sent, otherwise generated; always echoed in the response.
       schema: { type: string }
   schemas:
+    BatchProgress:
+      type: object
+      properties:
+        batchId: { type: string }
+        runId: { type: string, format: uuid }
+        total: { type: integer }
+        generated: { type: integer }
+        pending: { type: integer }
+        failed: { type: integer, description: PENDING cards whose last attempt failed (still retried) }
+        ended: { type: integer, description: Superseded or withdrawn while the batch ran }
+        ratePerSecond: { type: number, nullable: true }
+        etaSeconds: { type: integer, nullable: true }
+        chunkSize: { type: integer }
+        firstGeneratedAt: { type: string, format: date-time, nullable: true }
+        lastGeneratedAt: { type: string, format: date-time, nullable: true }
     AllocationRun:
       type: object
       properties:
