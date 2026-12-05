@@ -1,0 +1,23 @@
+/**
+ * Who listens to which event.
+ *
+ * Each consuming service has one inbox queue for events ("<service>.events").
+ * The outbox relay of the producing service copies every event into the inbox
+ * of every subscriber listed here. Adding a consumer is a one-line change and
+ * needs no change in the producer's code.
+ */
+
+export type ServiceName = 'payments' | 'allocation' | 'scoring';
+
+export function eventQueueName(service: ServiceName): string {
+  return `${service}.events`;
+}
+
+export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
+  // Foundation smoke test: proves the outbox -> relay -> queue -> consumer path.
+  'system.ping': ['payments', 'allocation', 'scoring'],
+};
+
+export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {
+  return (subscriptions[eventType] ?? []).map(eventQueueName);
+}
