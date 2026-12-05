@@ -1,5 +1,5 @@
 import type Redis from 'ioredis';
-import { createServiceApp, devRoutesEnabled, requireInternalToken } from '@pariksha/shared';
+import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, requireInternalToken } from '@pariksha/shared';
 import type { Db } from './db';
 import { checkScoringInvariants } from './invariants';
 import { keyEntries, publishKey } from './keys';
@@ -25,7 +25,17 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
       // ---------------- Scanning hubs ----------------
 
       /** Create a batch with its manifest. Same batch again = no-op (200). */
-      app.post('/scan/batches', async (req, res) => {
+      /** SCANNING_OPERATOR and CONTROLLER: every batch with its counts (hubs upload with the internal token). */
+      app.get('/scan/batches', allow('SCANNING_OPERATOR', 'CONTROLLER'), async (_req, res) => {
+        const rows = await db.$queryRaw<{ hub_id: string; batch_id: string; sheet_count: number; received: number; created_at: Date }[]>`
+          SELECT b.hub_id, b.batch_id, b.sheet_count, b.created_at,
+                 (SELECT count(*)::int FROM manifest_items m JOIN sheets s ON s.sheet_id = m.sheet_id AND s.content_hash = m.content_hash
+                   WHERE m.hub_id = b.hub_id AND m.batch_id = b.batch_id) AS received
+            FROM scan_batches b ORDER BY b.created_at DESC LIMIT 200`;
+        res.json(rows.map((r) => ({ hubId: r.hub_id, batchId: r.batch_id, sheets: r.sheet_count, received: r.received, missing: r.sheet_count - r.received, createdAt: r.created_at })));
+      });
+
+      app.post('/scan/batches', allow('SCANNING_OPERATOR'), async (req, res) => {
         const { hubId, batchId, sheets } = (req.body ?? {}) as { hubId?: string; batchId?: string; sheets?: unknown };
         const r = await createBatch(db, String(hubId ?? ''), String(batchId ?? ''), sheets);
         if (r.kind === 'invalid') return void res.status(400).json({ error: r.error });
@@ -34,14 +44,14 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
       });
 
       /** Which manifest sheets are missing: what a hub resumes from after a broken upload. */
-      app.get('/scan/batches/:hubId/:batchId', async (req, res) => {
+      app.get('/scan/batches/:hubId/:batchId', allow('SCANNING_OPERATOR', 'CONTROLLER'), async (req, res) => {
         const s = await batchStatus(db, req.params.hubId, req.params.batchId);
         if (!s) return void res.status(404).json({ error: 'no such batch' });
         res.json(s);
       });
 
       /** Upload one sheet: { imageBase64, omr: { applicantId, responses, readable } }. */
-      app.put('/scan/batches/:hubId/:batchId/sheets/:sheetId', async (req, res) => {
+      app.put('/scan/batches/:hubId/:batchId/sheets/:sheetId', allow('SCANNING_OPERATOR'), async (req, res) => {
         const { hubId, batchId, sheetId } = req.params;
         const r = await uploadSheet(db, { storage, queues }, hubId, batchId, sheetId, req.body);
         if (r.kind === 'stored') return void res.status(201).json({ sheetId, result: 'stored' });
@@ -54,7 +64,7 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
       // ---------------- Answer keys ----------------
 
       /** Publish the next key version for a shift (subject experts; internal token until role logins exist). */
-      app.post('/keys', requireInternalToken, async (req, res) => {
+      app.post('/keys', allow('SUBJECT_EXPERT'), async (req, res) => {
         const r = await publishKey(db, req.body ?? {});
         if (!r.ok) return void res.status(400).json({ error: r.error });
         res.status(201).json({ keyVersionId: r.key.id, shift: r.key.shift, version: r.key.version, status: r.key.status });
@@ -68,26 +78,26 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
 
       // ---------------- Re-scoring processes ----------------
 
-      app.get('/processes', async (_req, res) => {
+      app.get('/processes', allow('SUBJECT_EXPERT', 'CONTROLLER'), async (_req, res) => {
         const ps = await db.rescoreProcess.findMany({ orderBy: { startedAt: 'desc' }, take: 20 });
         res.json(ps);
       });
 
-      app.get('/processes/:id', async (req, res) => {
+      app.get('/processes/:id', allow('SUBJECT_EXPERT', 'CONTROLLER'), async (req, res) => {
         if (!UUID.test(req.params.id)) return void res.status(400).json({ error: 'invalid id' });
         const p = await db.rescoreProcess.findUnique({ where: { id: req.params.id } });
         if (!p) return void res.status(404).json({ error: 'not found' });
         res.json({ ...p, progress: await rescoreCounts(db, p) });
       });
 
-      app.get('/processes/by-key/:keyVersionId', async (req, res) => {
+      app.get('/processes/by-key/:keyVersionId', allow('SUBJECT_EXPERT', 'CONTROLLER'), async (req, res) => {
         if (!UUID.test(req.params.keyVersionId)) return void res.status(400).json({ error: 'invalid id' });
         const p = await db.rescoreProcess.findUnique({ where: { keyVersionId: req.params.keyVersionId } });
         if (!p) return void res.status(404).json({ error: 'not started yet' });
         res.json({ ...p, progress: await rescoreCounts(db, p) });
       });
 
-      app.get('/normalisation/latest', async (_req, res) => {
+      app.get('/normalisation/latest', allow('SUBJECT_EXPERT', 'CONTROLLER'), async (_req, res) => {
         const v = await db.normalisationVersion.findFirst({ orderBy: { version: 'desc' } });
         if (!v) return void res.status(404).json({ error: 'no normalisation yet' });
         res.json(v);
@@ -96,14 +106,14 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
       // ---------------- Candidates ----------------
 
       /** "Why did my marks change?" */
-      app.get('/candidates/:applicantId/marks-changes', async (req, res) => {
+      app.get('/candidates/:applicantId/marks-changes', allow('CANDIDATE', 'HELPDESK', 'SUBJECT_EXPERT'), ownApplicantOnly('applicantId'), async (req, res) => {
         if (!UUID.test(req.params.applicantId)) return void res.status(400).json({ error: 'invalid id' });
         const view = await marksChanges(db, req.params.applicantId);
         if (!view) return void res.status(404).json({ error: 'no scored sheet for this candidate' });
         res.json(view);
       });
 
-      app.get('/review/sheets', async (_req, res) => {
+      app.get('/review/sheets', allow('SCANNING_OPERATOR', 'CONTROLLER'), async (_req, res) => {
         const sheets = await db.sheet.findMany({
           where: { status: { in: ['REVIEW', 'CORRUPT'] } },
           select: { sheetId: true, status: true, reviewReason: true, firstHubId: true, firstBatchId: true, receivedAt: true },
@@ -165,14 +175,14 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
         res.json(r);
       });
 
-      app.get('/internal/invariants', requireInternalToken, async (req, res) => {
+      app.get(['/internal/invariants', '/invariants'], allow('CONTROLLER'), async (req, res) => {
         const checks = await checkScoringInvariants(db, storage, { checkObjects: req.query.checkObjects === 'true' });
         res.json({ service: 'scoring', passed: checks.every((c) => c.passed), checks });
       });
 
       if (devRoutesEnabled()) {
         /** DEV ONLY: forget every sheet, score, key, process and normalisation (keeps the roster). */
-        app.post('/dev/scoring/reset', async (_req, res) => {
+        app.post('/dev/scoring/reset', requireInternalToken, async (_req, res) => {
           await db.$executeRawUnsafe(
             'TRUNCATE normalised_marks, normalisation_versions, rescore_processes, scores, sheet_conflicts, sheets, manifest_items, scan_batches, answer_key_versions',
           );
@@ -181,7 +191,7 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
         });
 
         /** DEV ONLY fault switch: slow every re-scoring chunk down, so a worker can be killed mid-re-score. */
-        app.post('/dev/scoring/faults', async (req, res) => {
+        app.post('/dev/scoring/faults', requireInternalToken, async (req, res) => {
           const ms = Number((req.body ?? {}).chunkDelayMs ?? 0);
           if (ms > 0) await redis.set(FAULT_CHUNK_DELAY_KEY, String(Math.min(ms, 60_000)));
           else await redis.del(FAULT_CHUNK_DELAY_KEY);

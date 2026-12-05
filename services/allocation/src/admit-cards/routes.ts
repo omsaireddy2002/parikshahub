@@ -1,6 +1,6 @@
 import express, { type Express } from 'express';
 import type Redis from 'ioredis';
-import { requireInternalToken } from '@pariksha/shared';
+import { allow, ownApplicantOnly, requireInternalToken, userOf } from '@pariksha/shared';
 import type { Db } from '../db';
 import type { AdmitCardConfig } from './config';
 import { changePhoto, PhotoRejected } from './issue';
@@ -26,7 +26,7 @@ export function registerAdmitCardRoutes(app: Express, db: Db, redis: Redis, deps
    * Postgres on a miss). GENERATED -> a short-lived presigned download link
    * straight to object storage; the API never streams the PDF.
    */
-  app.get('/applications/:id/admit-card', async (req, res) => {
+  app.get('/applications/:id/admit-card', allow('CANDIDATE', 'HELPDESK', 'CONTROLLER'), ownApplicantOnly('id'), async (req, res) => {
     if (!UUID.test(req.params.id)) {
       res.status(400).json({ error: 'invalid id' });
       return;
@@ -38,6 +38,8 @@ export function registerAdmitCardRoutes(app: Express, db: Db, redis: Redis, deps
       return;
     }
     if (rec.status === 'GENERATED' && rec.objectKey) {
+      // The PDF carries the candidate's photo: the helpdesk sees that it is ready, not the card itself.
+      if (userOf(req)?.role === 'HELPDESK') return void res.json({ status: 'GENERATED', cardId: rec.cardId, version: rec.version });
       res.json({
         status: 'GENERATED',
         cardId: rec.cardId,
@@ -67,7 +69,7 @@ export function registerAdmitCardRoutes(app: Express, db: Db, redis: Redis, deps
   });
 
   /** Replace the applicant's photo (raw PNG/JPEG body). Supersedes the current card; v+1 jumps the queue. */
-  app.put('/applications/:id/photo', express.raw({ type: ['image/png', 'image/jpeg'], limit: '2mb' }), async (req, res) => {
+  app.put('/applications/:id/photo', allow('CANDIDATE'), ownApplicantOnly('id'), express.raw({ type: ['image/png', 'image/jpeg'], limit: '2mb' }), async (req, res) => {
     if (!UUID.test(req.params.id)) {
       res.status(400).json({ error: 'invalid id' });
       return;
@@ -102,7 +104,7 @@ export function registerAdmitCardRoutes(app: Express, db: Db, redis: Redis, deps
     res.json(await verifyCard(db, deps.config.qrSecret, q));
   });
 
-  app.get('/admit-cards/progress', async (_req, res) => {
+  app.get('/admit-cards/progress', allow('CONTROLLER', 'HELPDESK'), async (_req, res) => {
     const id = await latestBatchId(db);
     const p = id ? await batchProgress(db, redis, id) : null;
     if (!p) {
@@ -112,7 +114,7 @@ export function registerAdmitCardRoutes(app: Express, db: Db, redis: Redis, deps
     res.json(p);
   });
 
-  app.get('/admit-cards/batches/:batchId/progress', async (req, res) => {
+  app.get('/admit-cards/batches/:batchId/progress', allow('CONTROLLER', 'HELPDESK'), async (req, res) => {
     const p = await batchProgress(db, redis, req.params.batchId);
     if (!p) {
       res.status(404).json({ error: 'no such batch' });

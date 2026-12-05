@@ -1,5 +1,5 @@
 import type Redis from 'ioredis';
-import { createServiceApp, devRoutesEnabled, requireInternalToken } from '@pariksha/shared';
+import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, requireInternalToken, userOf } from '@pariksha/shared';
 import { generateAllocationData } from './allocation/generator';
 import { checkAllocationInvariants } from './allocation/invariants';
 import { createRunsQueue, requestRun } from './allocation/queue';
@@ -41,7 +41,16 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
         res.status(created ? 201 : 200).json(publicView(application));
       });
 
-      app.get('/applications/:id', async (req, res) => {
+      /** HELPDESK and CONTROLLER: find a candidate by roll number (helpdesk calls). */
+      app.get('/applications', allow('HELPDESK', 'CONTROLLER'), async (req, res) => {
+        const roll = String(req.query.rollNumber ?? '');
+        if (!/^R\d{9}$/.test(roll)) return void res.status(400).json({ error: 'rollNumber (R + 9 digits) is required' });
+        const application = await db.application.findUnique({ where: { rollNumber: roll } });
+        if (!application) return void res.status(404).json({ error: 'not found' });
+        res.json(staffView(publicView(application)));
+      });
+
+      app.get('/applications/:id', allow('CANDIDATE', 'HELPDESK', 'CONTROLLER'), ownApplicantOnly('id'), async (req, res) => {
         if (!UUID.test(req.params.id)) {
           res.status(400).json({ error: 'invalid id' });
           return;
@@ -51,13 +60,14 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
           res.status(404).json({ error: 'not found' });
           return;
         }
-        res.json(publicView(application));
+        const view = publicView(application);
+        res.json(userOf(req)?.role === 'HELPDESK' ? staffView(view) : view);
       });
 
       // ---------------- Seat allocation ----------------
 
       /** The applicant's seat in the ACTIVE allocation run. */
-      app.get('/applications/:id/allocation', async (req, res) => {
+      app.get('/applications/:id/allocation', allow('CANDIDATE', 'HELPDESK', 'CONTROLLER'), ownApplicantOnly('id'), async (req, res) => {
         if (!UUID.test(req.params.id)) {
           res.status(400).json({ error: 'invalid id' });
           return;
@@ -89,7 +99,7 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
       });
 
       /** Start an allocation run. It executes in the allocation worker; poll GET /allocation/runs/:id. */
-      app.post('/allocation/runs', async (_req, res) => {
+      app.post('/allocation/runs', allow('CONTROLLER'), async (_req, res) => {
         const inProgress = await db.allocationRun.findFirst({ where: { status: { in: ['QUEUED', 'RUNNING'] } } });
         if (inProgress) {
           res.status(409).json({ error: 'an allocation run is already in progress', runId: inProgress.id });
@@ -99,12 +109,12 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
         res.status(202).json(runView(run));
       });
 
-      app.get('/allocation/runs', async (_req, res) => {
+      app.get('/allocation/runs', allow('CONTROLLER'), async (_req, res) => {
         const runs = await db.allocationRun.findMany({ orderBy: { requestedAt: 'desc' }, take: 20 });
         res.json(runs.map(runView));
       });
 
-      app.get('/allocation/runs/:id', async (req, res) => {
+      app.get('/allocation/runs/:id', allow('CONTROLLER'), async (req, res) => {
         if (!UUID.test(req.params.id)) {
           res.status(400).json({ error: 'invalid id' });
           return;
@@ -120,7 +130,8 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
       registerAdmitCardRoutes(app, db, opts.redis, opts.cards);
 
       /** Invariants 2, 3 and 8. ?checkObjects=true also HEADs every generated card's PDF in object storage. */
-      app.get('/internal/invariants', requireInternalToken, async (req, res) => {
+      /** Invariant checks for the System health page (CONTROLLER) and the scenario runner (internal token). */
+      app.get(['/internal/invariants', '/invariants'], allow('CONTROLLER'), async (req, res) => {
         const [allocation, cards] = await Promise.all([
           checkAllocationInvariants(db),
           checkAdmitCardInvariants(db, opts.cards.storage, { checkObjects: req.query.checkObjects === 'true' }),
@@ -131,7 +142,7 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
 
       if (devRoutesEnabled()) {
         /** DEMO/SCALE DATA ONLY: bulk-creates centres and ELIGIBLE applicants, bypassing payments. */
-        app.post('/dev/allocation/seed', async (req, res) => {
+        app.post('/dev/allocation/seed', requireInternalToken, async (req, res) => {
           const b = (req.body ?? {}) as { seed?: number; applicants?: number; centres?: number; reset?: boolean };
           const seed = Number.isInteger(b.seed) ? b.seed! : 1;
           const applicants = Number.isInteger(b.applicants) ? b.applicants! : 20_000;
@@ -165,4 +176,10 @@ function runView(run: AllocationRun) {
     accessibilityCount: run.accessibilityCount,
     summary: run.summary,
   };
+}
+
+/** What the helpdesk may see: status and details, never the photo (invariant 10). */
+function staffView<T extends { photoKey?: string }>(view: T): Omit<T, 'photoKey'> {
+  const { photoKey: _hidden, ...rest } = view;
+  return rest;
 }

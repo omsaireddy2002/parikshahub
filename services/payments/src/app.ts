@@ -1,5 +1,5 @@
 import type Redis from 'ioredis';
-import { createServiceApp, devRoutesEnabled, requireInternalToken, type RawBodyRequest } from '@pariksha/shared';
+import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, type RawBodyRequest } from '@pariksha/shared';
 import type { PaymentsConfig } from './config';
 import type { Db } from './db';
 import { UUID, feeView, handleGatewayCallback } from './fees';
@@ -17,7 +17,7 @@ export function createPaymentsApp(opts: { db: Db; redis: Redis; gateway: Gateway
     redis: opts.redis,
     registerRoutes: (app) => {
       /** Start (or resume) paying the exam fee. Safe to call repeatedly. */
-      app.post('/fees/:applicantId/pay', async (req, res) => {
+      app.post('/fees/:applicantId/pay', allow('CANDIDATE'), ownApplicantOnly('applicantId'), async (req, res) => {
         if (!UUID.test(req.params.applicantId)) {
           res.status(400).json({ error: 'invalid applicantId' });
           return;
@@ -48,7 +48,7 @@ export function createPaymentsApp(opts: { db: Db; redis: Redis; gateway: Gateway
         }
       });
 
-      app.get('/fees/:applicantId', async (req, res) => {
+      app.get('/fees/:applicantId', allow('CANDIDATE', 'FINANCE', 'HELPDESK'), ownApplicantOnly('applicantId'), async (req, res) => {
         if (!UUID.test(req.params.applicantId)) {
           res.status(400).json({ error: 'invalid applicantId' });
           return;
@@ -68,17 +68,31 @@ export function createPaymentsApp(opts: { db: Db; redis: Redis; gateway: Gateway
         res.status(httpStatus).json({ outcome });
       });
 
-      app.get('/internal/invariants', requireInternalToken, async (_req, res) => {
+      /** FINANCE: the latest fees and refunds, with counts. */
+      app.get('/finance/overview', allow('FINANCE', 'CONTROLLER'), async (_req, res) => {
+        const [byStatus, refunds, recent] = await Promise.all([
+          db.fee.groupBy({ by: ['status'], _count: true }),
+          db.refund.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
+          db.fee.findMany({ orderBy: { updatedAt: 'desc' }, take: 50, include: { orders: { select: { id: true, status: true, gatewayTxnId: true } } } }),
+        ]);
+        res.json({
+          feesByStatus: Object.fromEntries(byStatus.map((r) => [r.status, r._count])),
+          refunds: refunds.map((r) => ({ gatewayTxnId: r.gatewayTxnId, amountPaise: r.amountPaise, status: r.status, reason: r.reason, attempts: r.attempts, createdAt: r.createdAt })),
+          recentFees: recent.map((f) => ({ applicantId: f.applicantId, status: f.status, amountPaise: f.amountPaise, settledAt: f.settledAt, orders: f.orders })),
+        });
+      });
+
+      app.get(['/internal/invariants', '/invariants'], allow('FINANCE', 'CONTROLLER'), async (_req, res) => {
         const checks = await checkInvariants(db);
         res.json({ service: 'payments', passed: checks.every((c) => c.passed), checks });
       });
 
       if (devRoutesEnabled()) {
         // Run one pass now instead of waiting for the worker's schedule.
-        app.post('/admin/reconcile', async (_req, res) => {
+        app.post('/admin/reconcile', allow('FINANCE'), async (_req, res) => {
           res.json(await reconcileStaleOrders(db, gateway, config.reconcileAfterMs));
         });
-        app.post('/admin/process-refunds', async (_req, res) => {
+        app.post('/admin/process-refunds', allow('FINANCE'), async (_req, res) => {
           res.json(await processRefunds(db, gateway));
         });
       }

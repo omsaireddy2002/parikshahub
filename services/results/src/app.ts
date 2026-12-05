@@ -1,10 +1,11 @@
 import type Redis from 'ioredis';
 import type { Queue } from 'bullmq';
-import { createServiceApp, devRoutesEnabled, logger, requireInternalToken, type TracedJobData } from '@pariksha/shared';
+import { allow, createServiceApp, devRoutesEnabled, logger, requireInternalToken, type TracedJobData } from '@pariksha/shared';
 import type { Db } from './db';
 import { checkResultsInvariants } from './invariants';
 import { candidateChanges, lookupFromDb, lookupFromRedis, validLookupInput, type LookupResult } from './lookup';
 import { createRevision, PublishRefused, restoreRevisionRows, schedulePublication, type BuildJob } from './publish';
+import { checkLookupLimits, recordFailedLookup } from './rate-limit';
 import { syncReadModel, wipeReadModel } from './read-model';
 import type { ScoringClient } from './scoring-client';
 import type { ResultsStorage } from './storage';
@@ -24,6 +25,8 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
     service: 'results',
     db,
     redis,
+    // One proxy hop (nginx / the load balancer) in front: req.ip is the client's address.
+    trustProxy: 1,
     registerRoutes: (app) => {
       // ---------------- Candidates (result day) ----------------
 
@@ -35,6 +38,16 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
       app.post('/results/lookup', async (req, res) => {
         const { rollNumber, dateOfBirth } = (req.body ?? {}) as { rollNumber?: unknown; dateOfBirth?: unknown };
         if (!validLookupInput(rollNumber, dateOfBirth)) return void res.status(400).json({ error: 'rollNumber (R + 9 digits) and dateOfBirth (YYYY-MM-DD) are required' });
+        // Rate limits (per IP and per roll number, in Redis). Trusted internal tooling
+        // (the scenario runner, the load test) sends the internal token and is exempt.
+        const internal = !!process.env.INTERNAL_TOKEN && req.header('x-internal-token') === process.env.INTERNAL_TOKEN;
+        if (!internal) {
+          const limit = await checkLookupLimits(redis, req.ip ?? 'unknown', rollNumber);
+          if (!limit.allowed) {
+            res.setHeader('retry-after', String(limit.retryAfterSeconds));
+            return void res.status(429).json({ error: limit.reason === 'roll' ? 'too many failed attempts for this roll number; try again later' : 'too many requests; try again shortly', retryAfterSeconds: limit.retryAfterSeconds });
+          }
+        }
         const forceDb = devRoutesEnabled() && req.header('x-results-source') === 'db'; // load-test comparison only
         let r: LookupResult;
         if (forceDb) r = await lookupFromDb(db, rollNumber, dateOfBirth as string);
@@ -48,7 +61,10 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
         }
         res.setHeader('cache-control', 'no-store');
         if (r.kind === 'not_published') return void res.status(200).json({ published: false, message: 'results are not published yet', announcedAt: r.announcedAt });
-        if (r.kind === 'not_found') return void res.status(404).json({ error: 'no result for these details' });
+        if (r.kind === 'not_found') {
+          if (!internal) await recordFailedLookup(redis, rollNumber);
+          return void res.status(404).json({ error: 'no result for these details' });
+        }
         res.json(r.body);
       });
 
@@ -63,7 +79,7 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
 
       // ---------------- Publication (board admin; internal token until role logins exist) ----------------
 
-      app.post('/publications', requireInternalToken, async (req, res) => {
+      app.post('/publications', allow('CONTROLLER'), async (req, res) => {
         try {
           const rev = await schedulePublication(db, deps, req.body ?? {});
           res.status(202).json({ publicationId: rev.publicationId, revisionId: rev.id, revisionNo: rev.revisionNo, liveFrom: rev.liveFrom, status: rev.status });
@@ -72,7 +88,7 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
         }
       });
 
-      app.post('/publications/current/revisions', requireInternalToken, async (req, res) => {
+      app.post('/publications/current/revisions', allow('CONTROLLER'), async (req, res) => {
         try {
           const rev = await createRevision(db, deps, req.body ?? {});
           res.status(202).json({ publicationId: rev.publicationId, revisionId: rev.id, revisionNo: rev.revisionNo, liveFrom: rev.liveFrom, status: rev.status });
@@ -81,7 +97,7 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
         }
       });
 
-      app.get('/publications/current', async (_req, res) => {
+      app.get('/publications/current', allow('CONTROLLER', 'DEPARTMENT', 'HELPDESK'), async (_req, res) => {
         const pub = await db.publication.findUnique({
           where: { exam: 'EXAM' },
           include: { revisions: { orderBy: { revisionNo: 'asc' }, select: { id: true, revisionNo: true, status: true, reason: true, liveFrom: true, normalisationVersionId: true, rowCount: true, builtAt: true, wentLiveAt: true, error: true } } },
@@ -134,14 +150,14 @@ export function createResultsApp(opts: { db: Db; redis: Redis; storage: ResultsS
         res.json(await restoreRevisionRows(db, storage, id));
       });
 
-      app.get('/internal/invariants', requireInternalToken, async (_req, res) => {
+      app.get(['/internal/invariants', '/invariants'], allow('CONTROLLER'), async (_req, res) => {
         const checks = await checkResultsInvariants(db, redis);
         res.json({ service: 'results', passed: checks.every((c) => c.passed), checks });
       });
 
       if (devRoutesEnabled()) {
         /** DEV ONLY: forget publications, revisions, rows and the read model (keeps candidates and snapshots). */
-        app.post('/dev/results/reset', async (_req, res) => {
+        app.post('/dev/results/reset', requireInternalToken, async (_req, res) => {
           await db.$executeRawUnsafe('TRUNCATE result_rows, result_revisions, publications');
           await wipeReadModel(redis);
           await opts.buildQueue.obliterate({ force: true });

@@ -87,10 +87,11 @@ export async function submitApplication(config: PaymentsConfig, applicationId: s
   return event;
 }
 
+/** Calls as trusted tooling (internal token): these tests exercise payment logic, not authorisation. */
 export async function api(method: string, url: string, body?: unknown) {
   const res = await fetch(url, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-internal-token': process.env.INTERNAL_TOKEN ?? '' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) as any };
