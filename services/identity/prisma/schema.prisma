@@ -1,0 +1,39 @@
+// Schema for the identity service: user accounts and their roles. Only this
+// service connects to identity_db. Other services trust its signed tokens.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CANDIDATE
+  CONTROLLER
+  FINANCE
+  SUBJECT_EXPERT
+  SCANNING_OPERATOR
+  HELPDESK
+  DEPARTMENT
+}
+
+/// A login. Passwords are bcrypt hashes (cost 10), never stored or logged in clear.
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  username       String    @unique
+  passwordHash   String    @map("password_hash")
+  role           Role
+  /// CANDIDATE only: the application this login belongs to (the only records it may see).
+  applicantId    String?   @unique @map("applicant_id") @db.Uuid
+  /// DEPARTMENT only: which recruiting department.
+  departmentCode String?   @map("department_code")
+  displayName    String    @map("display_name")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  lastLoginAt    DateTime? @map("last_login_at")
+
+  @@map("users")
+}

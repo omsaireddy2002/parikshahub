@@ -1,0 +1,21 @@
+{
+  "name": "@pariksha/identity",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prisma:generate": "prisma generate",
+    "migrate:deploy": "prisma migrate deploy",
+    "start": "prisma migrate deploy && node dist/server.js"
+  },
+  "dependencies": {
+    "@pariksha/shared": "*",
+    "@prisma/client": "6.19.3",
+    "prisma": "6.19.3",
+    "bcryptjs": "2.4.3"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "2.4.6"
+  }
+}
