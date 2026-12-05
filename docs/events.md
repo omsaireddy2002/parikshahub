@@ -200,12 +200,53 @@ supersedes an unfinished older process.
 | | |
 |---|---|
 | Producer | scoring, in the transaction that stores a normalisation version and marks its processes DONE |
-| Consumers | none yet (results will subscribe) |
+| Consumers | results: records the snapshot and imports it (job `results.import`) |
+| Queue | `results.events` |
+
+```json
+{
+  "normalisationVersionId": "…", "version": 3, "keyVersionIds": { "1": "…", "2": "…", "3": "…" }, "candidates": 298500,
+  "snapshotBucket": "normalisation-snapshots", "snapshotKey": "v3-….ndjson.gz", "snapshotSha256": "…", "completedAt": "…"
+}
+```
+
+The ~9 lakh marks are **not** in the event: they are a gzipped NDJSON file in object storage (one
+line per candidate: applicantId, shift, rawQuarters, normalisedHundredths, wrong, sheetId), written
+before the version commits (so the event never points at a missing file). The consumer checks the
+sha256 before importing, and the import is one transaction. *Why a file and not batched events:*
+one file per version is atomic (a version is either fully there or not), cheap to re-read for a
+rebuild, and keeps 9 lakh rows out of Redis/BullMQ; the event is the transactional notification.
+
+### CandidatesRegistered v1
+
+| | |
+|---|---|
+| Producer | allocation: with each submitted application (same transaction as ApplicationSubmitted), and from the bulk demo generator |
+| Consumers | results: upserts candidates (name, date of birth, roll number) for merit and lookups |
+| Queue | `results.events` |
+
+```json
+{ "candidates": [{ "applicantId": "…", "rollNumber": "R100000123", "name": "…", "dateOfBirth": "1998-04-17" }] }
+```
+
+1 candidate per API submission, up to 1,000 per event for bulk data. A dedicated event (rather than
+adding personal details to ApplicationSubmitted) so payments, which consumes ApplicationSubmitted,
+never receives names and dates of birth.
+
+### ResultPublished v1
+
+| | |
+|---|---|
+| Producer | results worker, in the transaction that records a revision LIVE (after its minute) |
+| Consumers | none yet (departments and notifications, Scenarios 13 and 14) |
 | Queue | none yet |
 
 ```json
-{ "normalisationVersionId": "…", "version": 3, "keyVersionIds": { "1": "…", "2": "…", "3": "…" }, "candidates": 298500, "completedAt": "…" }
+{ "publicationId": "…", "revisionId": "…", "revisionNo": 2, "normalisationVersionId": "…", "liveFrom": "…", "reason": "shift 1 normalisation corrected", "candidates": 900000 }
 ```
+
+Lookups do not wait for this event: a revision becomes visible at its minute through the read
+model's pointer; this event records and announces it.
 
 ### system.ping v1
 
@@ -228,6 +269,9 @@ Payload: `{}`.
 | `scoring.rescore` | KeyRevised consumer, sweeper | scoring-worker | `rescore` `{ processId, chunkNo }`, jobId `rescore-{processId}-{chunkNo}` (64 chunks over 1,024 fixed hash buckets); sweep jobs `rescore-{processId}-sweep-{minute}` | 2 per process |
 | `scoring.normalise` | ShiftRescored consumer, sweeper | scoring-worker | `normalise` `{ processId }`, jobId `normalise-{processId}` | 1 (plus a DB advisory lock) |
 | `scoring.review` | ingestion | (a review screen, Scenario 8: to come) | `review` `{ sheetId, reason }`, jobId `review-{sheetId}` | - |
+| `results.events` | outbox relays | results-worker | CandidatesRegistered, NormalisationCompleted | 4 |
+| `results.import` | NormalisationCompleted consumer | results-worker | `import` `{ normalisationVersionId }`, jobId `import-{id}` | 1 |
+| `results.build` | results API (schedule / revision) | results-worker | `build` `{ revisionId }`, jobId `build-{revisionId}` | 1 |
 | `scoring.maintenance` | BullMQ job scheduler | scoring-worker | `sweep` every 30s: re-enqueue sheets stuck in RECEIVED; sweep open processes | 1 |
 
 Every queue has the same defaults (`packages/shared/src/queues.ts`):
@@ -269,7 +313,8 @@ A normalisation that exhausts its retries marks it FAILED (step NORMALISING).
 
 `payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`, `allocation.runs.dlq`,
 `admit-cards.bulk.dlq`, `admit-cards.urgent.dlq`, `admit-cards.maintenance.dlq`, `scoring.ingest.dlq`,
-`scoring.rescore.dlq`, `scoring.normalise.dlq`, `scoring.maintenance.dlq`.
+`scoring.rescore.dlq`, `scoring.normalise.dlq`, `scoring.maintenance.dlq`, `results.events.dlq`, `results.import.dlq`,
+`results.build.dlq`.
 Each entry: `{ queue, jobId, name, data, failedReason }`.
 
 ## Versioning

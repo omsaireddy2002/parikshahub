@@ -50,6 +50,17 @@
   marks as history, and lets each candidate see exactly why their marks changed.
 - R22. A crash during re-scoring neither double-counts nor skips a sheet, and the process completes.
 
+### Results (Board chairman, IT cell, Candidate helpdesk, invariants 6, 7, 10, scenario 12)
+
+- R23. A result is published only from a normalisation version that is final in every respect (every
+  key FINAL and latest, no sheet in review, unignested or corrupt, every scorable sheet covered).
+- R24. It goes live at the exact announced minute for everyone at once; nobody can see it earlier,
+  whatever the client does.
+- R25. 20 lakh lookups in the first hour must be served even if scoring is down.
+- R26. A published result is never changed in place: each correction is a numbered revision with a
+  reason, older revisions are kept, and a candidate whose result changed can see what and why.
+- R27. A lookup returns only the requester's own result and reveals nothing about anyone else.
+
 ## 2. Conflicts and open questions, and what we decided
 
 | Question | Decision |
@@ -77,6 +88,12 @@
 | SD for normalisation: population or sample? Rounding? | Population SD (divide by n): the candidates scored are the whole population, not a sample of it. Rounding to 2 decimals half away from zero. Both asked of the board; easy to change because normalisation is versioned. |
 | What if a shift's SD is 0? | Its candidates get the overall mean (the formula would divide by zero). Practically impossible with 150 questions, but defined. |
 | How does a candidate with several correct answers to one question score? | Marking any one accepted option is correct (+1). Marking two options is not possible in our data (one character per question); a real OMR would report it as invalid and the sheet would go to review. |
+| "Live at the exact minute, for everyone at once" vs caches, many API instances and clock skew | The decision is made per request on the server, with the shared controllable clock: the read model's pointer carries each revision's minute, written well before it. No job has to fire at the minute, so nothing can be late or partial. |
+| How does a candidate prove who they are on result day? | Roll number + date of birth (both on the admit card), checked server-side; a wrong date of birth and an unknown roll number get the same answer. Proper logins come later; this is the usual result-site practice and keeps the hot path to one Redis read. Rate limiting per IP is still needed against guessing dates of birth (not built). |
+| Merit tie-break after date of birth | The brief stops at date of birth. Roll number ascending as a last, deterministic tie-break (every candidate gets a unique rank). |
+| Is "earlier date of birth" the older candidate? | Yes: an earlier date ranks higher. |
+| Can a correction go live immediately? | Yes (default `liveFrom = now`), or at a later announced minute; never before the previous revision. |
+| What if scoring is down at the announced minute? | Nothing happens at the minute that needs scoring: the revision was built and loaded when it was scheduled. Scheduling itself needs scoring (to confirm readiness). |
 | Accessibility that cannot be met anywhere | The whole run fails with a report listing who could not be placed and why. An operator must add capacity (e.g. ground-floor seats) and re-run. |
 
 ## 3. Architecture diagram
@@ -95,6 +112,12 @@ Workers: `payments-worker` (ApplicationSubmitted consumer, reconciliation, refun
 `allocation-worker` (FeeSettled and AllocationCompleted consumers, allocation runs), `admit-card-worker`
 (renders PDFs; 2 copies by default), `scoring-worker` (roster, ingestion, re-scoring, normalisation;
 2 copies by default). Each is a separate process from the same image.
+
+Results is a fourth service because result day is a different system: 20 lakh lookups in the first
+hour (a read-only, cache-friendly, spiky load) must keep working when scoring, which is write-heavy and
+busy with re-scoring, is down or redeploying. It owns publications, revisions, merit ranks and the
+read model, and learns candidates and marks from events and a snapshot file. Scaling it is "more
+stateless API containers + Redis", independent of every other service.
 
 Scoring owns sheets, keys, scores and normalisation: they change together (a revised key re-scores
 sheets and recomputes normalisation) and have their own consistency rules. It learns the roster from
@@ -230,6 +253,30 @@ see a process waiting and write two identical versions (this happened; found by 
 fixed by re-reading the process state after taking the advisory lock, and covered by a test with two
 racing normalisation jobs).
 
+**DR20. Normalisation marks reach results as a snapshot file referenced by an event.** One gzipped
+NDJSON file per version in object storage (sha256 in the event), imported by one transaction. Atomic,
+replayable, cheap at 9 lakh rows; batched events would need re-assembly and completeness tracking.
+
+**DR21. Merit order.** Normalised marks desc, wrong answers asc, date of birth asc (older first), roll
+number asc. Ranks are positions 1..N (no shared ranks, because the roll number makes the order total).
+
+**DR22. The switch is one pointer key, the minute is decided per request.** Each revision is built
+ahead of time into its own Redis hash (`results:rev:{id}`), then the pointer `{current, previous}` is
+written with each revision's minute. A lookup serves `current` if now >= its minute, else `previous`,
+else "not published". Changing what everyone sees is one SET; going live needs no action at all.
+The database holds the same facts, so a lookup that cannot reach Redis gives the same answer.
+
+**DR23. Result-day identity: roll number + date of birth.** See the conflicts table. POST body (not
+URL), identical 404 for wrong date of birth and unknown roll number.
+
+**DR24. Published rows are immutable, verifiably.** A database trigger refuses UPDATE and DELETE on
+result rows; each revision stores the sha256 of its rows and an archive copy in object storage. The
+invariant check recomputes the checksum, and the archive can restore the rows if they are deleted.
+
+**DR25. The read model heals itself.** The results worker compares Redis with the database every
+5 seconds and reloads whatever is missing, pointer last. Wiping Redis costs a few seconds of database
+fallback, not an outage.
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
@@ -245,7 +292,10 @@ racing normalisation jobs).
 | 9 | Objections paid and refunded | Not started | | |
 | 10 | Revised key: re-score, re-normalise, explain | Passes (3,000 and 20,000) | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
 | 11 | Scoring worker crashes mid-re-score | Passes (real container kill at ~40-50% of re-scoring; 3,000 x 10 runs, 20,000) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
-| 12-18 | | Not started (16, corrupt image, is handled for sheets: DLQ + error log, not blocking) | | |
+| 12 | Results live at the announced minute; lookups work with scoring stopped | Passes (3,000 and 20,000; real containers stopped) | `services/results/test/*.test.ts`, `scenarios/test/results-scenarios.test.ts` | `run 12` |
+| 13 | 9 lakh SMS through a lossy vendor | Not started | | |
+| 14 | Corrected normalisation published as a revision; departments notified | Partly: revisions with reasons, immutable rows and the per-candidate "what changed" view are built and tested; department notifications are not | `publish.test.ts` | |
+| 15-18 | | Not started (16, corrupt image, is handled for sheets: DLQ + error log, not blocking; 18, rebuilding the merit list, has its groundwork: archived revisions restore with a checksum check) | | |
 
 `docker compose run --rm scenarios run all` runs 1, 2, 4, 5, 6, 7, 10 and 11 in turn and prints a summary.
 
@@ -278,6 +328,12 @@ racing normalisation jobs).
 - Sheets uploaded after a normalisation do not trigger a new one on their own; the next key
   publication (or a manual trigger, not built yet) does.
 - Answer keys are published with the internal token; there are no subject-expert logins yet.
+- Publications and revisions are scheduled with the internal token (no board-admin login yet). Result
+  lookups have no rate limiting, so dates of birth could be guessed for a known roll number.
+- Results learns candidates only from CandidatesRegistered, which started with this step: applications
+  stored before it never reached results (a fresh clone has none).
+- Unexplained: one test run hung in the Docker CLI before the test container started (stopped after
+  10 minutes, then ran normally in 3 s); not reproduced.
 - Every allocation run stores a full copy of the seats (9 lakh rows per run); old runs are not
   pruned yet.
 - Invariant 3 ("every eligible candidate holds a seat") is checked against the active run's own

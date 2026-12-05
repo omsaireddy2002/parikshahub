@@ -168,7 +168,62 @@ responses, inserting score rows), so more workers help until Postgres write thro
   once a process has no chunk jobs left; covered by a test.
 - **Two identical normalisation versions** from two racing jobs. Fixed by re-checking under the lock.
 
-## Result day
+## Result day (measured)
+
+`docker compose run --rm loadtest` runs k6 against `POST /results/lookup` for 20 s at each of 10,
+50, 100, 200 and 400 concurrent virtual users, first from Redis, then forcing the database fallback
+(`x-results-source: db`, dev only). Test data: 5,000 random published candidates (real roll numbers
+and dates of birth) from a published revision of 20,000 candidates; 10% of requests use a wrong date
+of birth and must get 404. "Unexpected" counts any other status, timeouts, or a 200 without a result.
+Measured locally (Docker Desktop, 12 vCPU / 8 GB VM), **one** results container, k6 on the same
+machine (k6 itself used about 1.2 CPUs at 200 users), admit-card workers stopped.
+
+| Source | Users | Requests/s | p50 ms | p95 ms | p99 ms | Max ms | Unexpected |
+|--------|------:|-----------:|-------:|-------:|-------:|-------:|-----------:|
+| Redis | 10 | 2,092 | 3.7 | 9.7 | 16.1 | 55 | 0.00% |
+| Redis | 50 | 2,646 | 16.7 | 30.7 | 45.6 | 235 | 0.00% |
+| Redis | 100 | 2,778 | 32.2 | 58.0 | 83.1 | 664 | 0.00% |
+| Redis | 200 | 2,648 | 64.5 | 125.3 | 164.3 | 3,151 | 0.00% |
+| Redis | 400 | 2,392 | 117.1 | 201.8 | 278.2 | 15,343 | 0.00% |
+| Database | 10 | 849 | 10.7 | 18.2 | 25.0 | 49 | 0.00% |
+| Database | 50 | 1,197 | 38.7 | 59.7 | 88.3 | 242 | 0.00% |
+| Database | 100 | 1,186 | 78.2 | 116.4 | 153.5 | 1,048 | 0.00% |
+| Database | 200 | 1,214 | 152.0 | 217.3 | 315.6 | 4,706 | 0.00% |
+| Database | 400 | 1,173 | 210.8 | 377.7 | 3,119.0 | 19,246 | 0.00% |
+
+(A repeat 30 s run at 200 users from Redis: 2,710 req/s, p95 105 ms, 0 unexpected.)
+
+**Where it starts to struggle and why.** From Redis, throughput tops out at about **2,700 requests/s
+at 100 users**; beyond that, requests queue and latency grows in proportion (p50 doubles from 100 to
+200 users, the maximum reaches seconds at 400) while throughput stays flat. During the 200-user run
+the results container used **~110% CPU** (one Node.js event loop is saturated: JSON parsing, Express)
+while **Redis used 17%**: the limit is the single API process, not Redis. From the database the
+ceiling is about **1,200 requests/s**: the container used ~330% CPU (Prisma's query engine threads)
+and Postgres ~77% for two to three indexed queries per lookup. No errors at any level, so it degrades
+by getting slower, not by failing.
+
+**Against the brief's numbers.** 20 lakh lookups in the first hour is 556 requests/s on average;
+assume a peak of 5x in the first minutes, ~2,800 requests/s. One container from Redis is at that
+limit, so result day should run **4 results containers** behind a load balancer (stateless; they
+scale linearly until Redis, which is far from busy here). Even if Redis fails, the database fallback
+alone carries ~1,200 requests/s per container, about 2x the average load. Scoring is not involved
+at all (Scenario 12 stops it and every lookup still succeeds).
+
+**At the minute.** Nothing runs at the announced minute: the revision was built, archived and loaded
+into Redis when it was scheduled (20,000 rows in under a second here; 9 lakh rows is a 9 lakh-field
+hash, roughly 180 MB of Redis, loaded in pages of 10,000). Each request compares the shared clock
+with the minute in the pointer, so every instance switches at the same instant. The pointer is
+cached in-process for at most 1 s; that only delays seeing a *newly written* pointer, never the minute.
+
+**If Redis is wiped.** Lookups fall back to the database immediately (same answers, see the table).
+Within 5 s the results worker reloads every needed revision from the results database and writes the
+pointer last; `POST /internal/results/rebuild-read-model` does it on demand. If the results rows
+themselves are lost, `POST /internal/results/revisions/{id}/restore` reloads them from the revision's
+archive in object storage after checking its sha256.
+
+**Monitoring for result day:** lookup p95 and error rate per container, results container CPU, Redis
+memory and hit/miss, the share of requests served from the database fallback (should be 0), and the
+read-model sync loop's "pointer written" log line at publication.
 
 ## What scales and what breaks first
 

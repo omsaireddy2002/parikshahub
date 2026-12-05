@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Public, admin, internal and simulator endpoints.
 
@@ -17,6 +17,8 @@ servers:
     description: allocation
   - url: http://localhost:3003
     description: scoring
+  - url: http://localhost:3004
+    description: results
   - url: http://localhost:4001
     description: payment gateway simulator
   - url: http://localhost:4002
@@ -32,6 +34,8 @@ tags:
     description: scoring service (hub uploads, review)
   - name: Answer keys
     description: scoring service (keys, re-scoring processes, normalisation, candidate explanations)
+  - name: Results
+    description: results service (publication, revisions, result-day lookups)
   - name: Fees
     description: payments service
   - name: Gateway callbacks
@@ -561,6 +565,199 @@ paths:
         - { name: shift, in: path, required: true, schema: { type: integer } }
       responses:
         '200': { description: 150 entries }
+  /results/lookup:
+    post:
+      tags: [Results]
+      summary: Look up one's own result (roll number + date of birth)
+      description: |
+        Served from the Redis read model; the results database is the fallback; scoring is never
+        involved. Before the announced minute every lookup answers "not published", decided on
+        the server with the shared clock. A wrong date of birth and an unknown roll number get the
+        same 404. POST so the date of birth never appears in URLs or access logs.
+      servers: [{ url: http://localhost:3004 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rollNumber, dateOfBirth]
+              properties:
+                rollNumber: { type: string, pattern: '^R\d{9}$' }
+                dateOfBirth: { type: string, format: date }
+      responses:
+        '200':
+          description: The candidate's result, or not published yet
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      published: { type: boolean, enum: [false] }
+                      message: { type: string }
+                      announcedAt: { type: string, format: date-time, nullable: true }
+                  - type: object
+                    properties:
+                      published: { type: boolean, enum: [true] }
+                      revisionNo: { type: integer }
+                      liveSince: { type: string, format: date-time }
+                      rollNumber: { type: string }
+                      name: { type: string }
+                      shift: { type: integer }
+                      rawMarks: { type: number }
+                      normalisedMarks: { type: number }
+                      wrongAnswers: { type: integer }
+                      rank: { type: integer }
+                      changedInThisRevision: { type: boolean }
+                      changes: { type: object, nullable: true, description: '{ previousRevisionNo, url: /results/changes } from revision 2 on' }
+        '400': { description: Malformed roll number or date }
+        '404': { description: 'No result for these details (wrong date of birth, or unknown roll number: same answer)' }
+  /results/changes:
+    post:
+      tags: [Results]
+      summary: Every visible revision of one's result, with each revision's reason
+      servers: [{ url: http://localhost:3004 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rollNumber, dateOfBirth]
+              properties:
+                rollNumber: { type: string }
+                dateOfBirth: { type: string, format: date }
+      responses:
+        '200': { description: '{ rollNumber, applicantId, revisions: [{ revisionNo, reason, liveFrom, normalisationVersionId, result }], whyMarksChanged }' }
+        '404': { description: No result for these details }
+  /publications:
+    post:
+      tags: [Results]
+      summary: Schedule the result publication (revision 1) for an announced minute (x-internal-token until role logins exist)
+      description: |
+        Refused unless the normalisation version's marks are imported AND scoring's readiness says
+        it is publishable (every key FINAL and latest, no review / unignested / corrupt sheets, no
+        conflicts, one mark per scorable sheet). The readiness answer is stored with the revision.
+        The revision is built and loaded into the read model right away; it goes live at announcedAt.
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [normalisationVersionId, announcedAt]
+              properties:
+                normalisationVersionId: { type: string, format: uuid }
+                announcedAt: { type: string, format: date-time, description: A whole minute in the future }
+      responses:
+        '202': { description: '{ publicationId, revisionId, revisionNo: 1, liveFrom, status: BUILDING }' }
+        '400': { description: announcedAt not a whole future minute }
+        '409': { description: 'Not ready (detail.blockers), marks not imported, or already scheduled' }
+        '503': { description: Cannot confirm readiness (scoring unavailable) }
+  /publications/current/revisions:
+    post:
+      tags: [Results]
+      summary: Publish a correction as the next numbered revision (with a reason)
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [normalisationVersionId, reason]
+              properties:
+                normalisationVersionId: { type: string, format: uuid }
+                reason: { type: string, minLength: 5 }
+                liveFrom: { type: string, format: date-time, description: Default now }
+      responses:
+        '202': { description: '{ publicationId, revisionId, revisionNo, liveFrom, status: BUILDING }' }
+        '400': { description: Missing reason, or liveFrom before the previous revision }
+        '409': { description: Not ready, nothing published yet, or another revision is building }
+  /publications/current:
+    get:
+      tags: [Results]
+      summary: The publication and all its revisions (status, minute, row counts)
+      servers: [{ url: http://localhost:3004 }]
+      responses:
+        '200': { description: OK }
+        '404': { description: Nothing scheduled }
+  /internal/readiness:
+    get:
+      tags: [Internal]
+      summary: (scoring) Is a normalisation version publishable? Every blocker listed
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: normalisationVersionId, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '{ normalisationVersionId, version, keyVersionIds, keys, sheets, conflicts, normalisedCandidates, ready, blockers[], checkedAt }' }
+        '404': { description: No such version }
+  /internal/normalisations/{id}:
+    get:
+      tags: [Internal]
+      summary: (results) Import status of a normalisation snapshot
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'Snapshot record (status RECEIVED / IMPORTED / FAILED)' }
+        '404': { description: Not received }
+  /internal/results/sample:
+    get:
+      tags: [Internal]
+      summary: (results) Random published candidates with dates of birth (load-test data)
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: n, in: query, schema: { type: integer, default: 1000, maximum: 20000 } }
+      responses:
+        '200': { description: '{ revisionNo, candidates: [{ rollNumber, dateOfBirth }] }' }
+  /internal/revisions/{id}/rows:
+    get:
+      tags: [Internal]
+      summary: (results) Page through a revision's rows in rank order
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: afterRank, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 10000 } }
+      responses:
+        '200': { description: '{ rows, next }' }
+  /internal/results/rebuild-read-model:
+    post:
+      tags: [Internal]
+      summary: (results) Wipe and rebuild the Redis read model from the results database
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      responses:
+        '200': { description: '{ pointer, ms }' }
+  /internal/results/revisions/{id}/restore:
+    post:
+      tags: [Internal]
+      summary: (results) Put a revision's rows back from its archive in object storage (checksum verified)
+      servers: [{ url: http://localhost:3004 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '{ rows, inserted }' }
+  /dev/results/reset:
+    post:
+      tags: [Dev only]
+      summary: (results) Forget publications, revisions, rows and the read model
+      servers: [{ url: http://localhost:3004 }]
+      responses:
+        '200': { description: OK }
   /allocation/runs:
     post:
       tags: [Allocation]
@@ -682,8 +879,8 @@ paths:
   /internal/invariants:
     get:
       tags: [Internal]
-      summary: 'Invariant checks (payments: 1; allocation: 2, 3, 8; scoring: 4, 5). ?checkObjects=true also HEADs every PDF / sheet image'
-      servers: [{ url: http://localhost:3001, description: payments }, { url: http://localhost:3002, description: allocation }, { url: http://localhost:3003, description: scoring }]
+      summary: 'Invariant checks (payments: 1; allocation: 2, 3, 8; scoring: 4, 5; results: 6, 7). ?checkObjects=true also HEADs every PDF / sheet image'
+      servers: [{ url: http://localhost:3001, description: payments }, { url: http://localhost:3002, description: allocation }, { url: http://localhost:3003, description: scoring }, { url: http://localhost:3004, description: results }]
       parameters:
         - { name: x-internal-token, in: header, required: true, schema: { type: string } }
       responses:

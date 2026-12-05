@@ -24,6 +24,7 @@ web UI. Each service applies its own migrations on start.
 | payments   | http://localhost:3001/health               |
 | allocation | http://localhost:3002/health               |
 | scoring    | http://localhost:3003/health               |
+| results    | http://localhost:3004/health               |
 | web        | http://localhost:8080                      |
 | payment gateway simulator | http://localhost:4001/admin/faults |
 | scanning hub simulator | http://localhost:4002/health |
@@ -42,7 +43,7 @@ platform, so this command starts it if it is not already up.
 
 ```sh
 docker compose run --rm scenarios list
-docker compose run --rm scenarios run all --seed 42                # 1, 2, 4, 5, 6, 7, 10, 11 in turn, then a summary
+docker compose run --rm scenarios run all --seed 42                # 1, 2, 4, 5, 6, 7, 10, 11, 12 in turn, then a summary
 docker compose run --rm scenarios run all --seed 42 --applicants 3000   # the same, quicker
 docker compose run --rm scenarios run 1 --seed 42
 docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
@@ -53,6 +54,7 @@ docker compose run --rm scenarios run 6 --seed 42                # 5,000 status 
 docker compose run --rm scenarios run 7 --seed 42                # hub upload breaks and resumes; same batch twice
 docker compose run --rm scenarios run 10 --seed 42               # revised key: re-score, re-normalise, explain
 docker compose run --rm scenarios run 11 --seed 42               # the same with a scoring worker killed mid-re-score
+docker compose run --rm scenarios run 12 --seed 42               # results live at the announced minute; scoring stopped
 # --applicants N overrides the size of any generated-data scenario
 ```
 
@@ -63,6 +65,17 @@ generates the same applicants and choices; it prints a trace ID you can grep for
 The `scenarios` and `tests` containers mount the Docker socket **for fault injection only**: Scenario 4
 really kills an admit-card worker container (SIGKILL) halfway through a batch, and Scenario 11 a
 scoring worker mid-re-score; both restart the container afterwards.
+
+## Load test
+
+After a result is published (e.g. `scenarios run 12`, then move the clock past the minute):
+
+```sh
+docker compose run --rm loadtest                                   # k6: 10..400 users, Redis then database
+docker compose run --rm -e LEVELS="50 200" -e DURATION=30s loadtest
+```
+
+Results and analysis: [docs/operations.md](docs/operations.md#result-day-measured).
 
 ## Scale, stop and kill components
 
@@ -89,6 +102,8 @@ packages/shared     building blocks every service uses (outbox, consumer, queues
 services/payments   Express API + worker, own Prisma schema and migrations
 services/allocation Express API + worker, own Prisma schema and migrations
 services/scoring    Express API + worker, own Prisma schema and migrations
+services/results    Express API + worker: publication, revisions, result-day read model
+loadtest/           k6 script and runner for result lookups
 simulators/         payment gateway simulator (SMS, WhatsApp, scanning hub, department to come)
 scenarios/          seeded scenario runner
 web/                React + Vite UI (placeholder)
