@@ -22,5 +22,6 @@ SQL
 create_db payments_db   payments_svc
 create_db allocation_db allocation_svc
 create_db scoring_db    scoring_svc
+create_db results_db    results_svc
 # Used only by the automated tests, so they never touch a service's data.
 create_db test_db       test_runner

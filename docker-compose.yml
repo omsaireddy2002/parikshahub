@@ -54,6 +54,7 @@ x-scenario-env: &scenario-env
   PAYMENTS_URL: http://payments:3000
   ALLOCATION_URL: http://allocation:3000
   SCORING_URL: http://scoring:3000
+  RESULTS_URL: http://results:3000
   GATEWAY_URL: http://payment-gateway:4001
   HUB_URL: http://scanning-hub:4002
 
@@ -77,6 +78,10 @@ x-platform-ready: &platform-ready
     condition: service_started
   scanning-hub:
     condition: service_healthy
+  results:
+    condition: service_healthy
+  results-worker:
+    condition: service_started
 
 x-infra-ready: &infra-ready
   postgres:
@@ -184,6 +189,24 @@ services:
         condition: service_healthy
     healthcheck: *service-health
 
+  # Result day: lookups from Redis, publication admin. Its own database; never needs scoring to serve.
+  results:
+    <<: *app
+    working_dir: /repo/services/results
+    command: ["npm", "start"]
+    environment:
+      <<: [*app-env, *s3-env]
+      SERVICE_NAME: results
+      PORT: "3000"
+      DATABASE_URL: postgresql://results_svc:results_svc@postgres:5432/results_db
+      SCORING_URL: http://scoring:3000
+    ports: ["3004:3000"]
+    depends_on:
+      <<: *infra-ready
+      minio:
+        condition: service_healthy
+    healthcheck: *service-health
+
   # ---------- Workers (separate processes, scale independently) ----------
   # Each waits for its service to be healthy, i.e. for migrations to have run.
   payments-worker:
@@ -229,6 +252,18 @@ services:
       DATABASE_URL: postgresql://allocation_svc:allocation_svc@postgres:5432/allocation_db
     depends_on:
       allocation:
+        condition: service_healthy
+
+  results-worker:
+    <<: *app
+    working_dir: /repo/services/results
+    command: ["npm", "run", "start:worker"]
+    environment:
+      <<: [*app-env, *s3-env]
+      SERVICE_NAME: results-worker
+      DATABASE_URL: postgresql://results_svc:results_svc@postgres:5432/results_db
+    depends_on:
+      results:
         condition: service_healthy
 
   scoring-worker:
@@ -304,6 +339,7 @@ services:
         npm run migrate:deploy -w @pariksha/payments &&
         DATABASE_URL=$$ALLOCATION_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/allocation &&
         DATABASE_URL=$$SCORING_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/scoring &&
+        DATABASE_URL=$$RESULTS_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/results &&
         npx vitest run
     environment:
       <<: [*app-env, *scenario-env, *s3-env, *cards-env]
@@ -315,6 +351,7 @@ services:
       # Allocation tests use their own schema in the same test database.
       ALLOCATION_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=allocation
       SCORING_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=scoring
+      RESULTS_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=results
     # FAULT INJECTION ONLY: the end-to-end scenario tests kill and restart worker
     # containers through the Docker API (scenarios/src/docker.ts).
     volumes:
@@ -339,6 +376,21 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on: *platform-ready
+
+  # ---------- Load test (run with: docker compose run --rm loadtest) ----------
+  # k6 against result lookups, at increasing concurrency, from Redis and from the database.
+  loadtest:
+    image: grafana/k6:0.54.0
+    profiles: ["test"]
+    entrypoint: ["sh", "/loadtest/run.sh"]
+    environment:
+      RESULTS_URL: http://results:3000
+      INTERNAL_TOKEN: dev-internal-token
+    volumes:
+      - ./loadtest:/loadtest:ro
+    depends_on:
+      results:
+        condition: service_healthy
 
 volumes:
   pgdata:
