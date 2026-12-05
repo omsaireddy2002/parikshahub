@@ -1,0 +1,57 @@
+import { randomUUID } from 'node:crypto';
+import { Client, endpointsFromEnv, type Endpoints } from './client';
+import { checkInvariants } from './invariants';
+import { Rng } from './random';
+import { Report } from './report';
+import * as scenario1 from './scenarios/scenario1';
+
+interface Scenario {
+  title: string;
+  run(ctx: { client: Client; rng: Rng; report: Report; runId: string }): Promise<void>;
+}
+
+/** Scenario number (as in the brief) -> implementation. */
+export const SCENARIOS: Record<number, Scenario> = {
+  1: scenario1,
+};
+
+export interface RunResult {
+  scenario: number;
+  seed: number;
+  runId: string;
+  traceId: string;
+  report: Report;
+}
+
+/**
+ * Run one scenario end to end against the running system, then check every
+ * invariant.
+ *
+ * Repeatable from a seed: the seed fixes the generated applicants and every
+ * random choice. A fresh runId keeps the run's records apart from earlier
+ * runs against the same system (it is part of each idempotency key), so the
+ * same seed can be run again and again.
+ */
+export async function runScenario(scenario: number, seed: number, urls: Endpoints = endpointsFromEnv()): Promise<RunResult> {
+  const impl = SCENARIOS[scenario];
+  if (!impl) throw new Error(`unknown scenario ${scenario}; available: ${Object.keys(SCENARIOS).join(', ')}`);
+
+  const runId = `s${scenario}-seed${seed}-${randomUUID().slice(0, 8)}`;
+  const traceId = `scenario-${runId}`;
+  const client = new Client(urls, traceId);
+  const report = new Report();
+
+  // Start from a known state: real time, no injected faults.
+  await client.resetClock();
+  await client.setGatewayFaults({});
+  try {
+    await impl.run({ client, rng: new Rng(seed), report, runId });
+  } catch (err) {
+    report.step('scenario ran to completion', false, (err as Error).message);
+  } finally {
+    await client.setGatewayFaults({}).catch(() => undefined);
+    await client.resetClock().catch(() => undefined);
+  }
+  await checkInvariants(client, report);
+  return { scenario, seed, runId, traceId, report };
+}

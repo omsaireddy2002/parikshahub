@@ -2,5 +2,11 @@
   "name": "@pariksha/scenarios",
   "version": "0.1.0",
   "private": true,
-  "description": "Placeholder: the seeded scenario runner will live here."
+  "description": "Seeded scenario runner: drives the running system through its HTTP interfaces, injects faults, checks invariants.",
+  "bin": { "scenarios": "dist/cli.js" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "scenarios": "node dist/cli.js"
+  }
 }
