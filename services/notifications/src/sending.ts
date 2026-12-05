@@ -29,7 +29,7 @@ export async function sendNotification(db: Db, vendor: VendorClient, config: Not
     const { messageId } = await vendor.send(n.channel, {
       idempotencyKey: n.id,
       to: `candidate:${n.rollNumber}`, // phone numbers are not modelled (no personal data in this repo)
-      text: `Saptagiri Recruitment Board: your result (revision ${n.revisionNo}) is published. Roll ${n.rollNumber}.`,
+      text: n.message ?? `Saptagiri Recruitment Board: your result (revision ${n.revisionNo}) is published. Roll ${n.rollNumber}.`,
       receiptUrl: `${config.receiptBaseUrl}/vendors/${n.channel.toLowerCase()}/receipts`,
     });
     await db.notification.updateMany({
@@ -85,18 +85,18 @@ export async function sweepReceipts(db: Db, queues: NotificationQueues, config: 
   const traceId = newTraceId();
 
   // 1. SMS with no receipt: presumed dropped; WhatsApp fallback (never an SMS resend).
-  const droppedSms = await db.$queryRaw<{ candidate_id: string; roll_number: string; revision_id: string; revision_no: number }[]>`
+  const droppedSms = await db.$queryRaw<FallbackSource[]>`
     UPDATE notifications SET status = 'PRESUMED_DROPPED'
      WHERE channel = 'SMS' AND status = 'SENT' AND sent_at < ${smsCutoff}
-    RETURNING candidate_id::text, roll_number, revision_id::text, revision_no`;
+    RETURNING candidate_id::text, roll_number, kind, revision_id::text, revision_no, message`;
   const waFallbacks = await createFallbacks(db, droppedSms, 'WHATSAPP');
   await enqueueSends(queues, 'WHATSAPP', waFallbacks, traceId);
 
   // 2. WhatsApp with no receipt after its longer wait: try SMS if not tried yet, else unreached.
-  const droppedWa = await db.$queryRaw<{ candidate_id: string; roll_number: string; revision_id: string; revision_no: number }[]>`
+  const droppedWa = await db.$queryRaw<FallbackSource[]>`
     UPDATE notifications SET status = 'PRESUMED_DROPPED'
      WHERE channel = 'WHATSAPP' AND status = 'SENT' AND sent_at < ${waCutoff}
-    RETURNING candidate_id::text, roll_number, revision_id::text, revision_no`;
+    RETURNING candidate_id::text, roll_number, kind, revision_id::text, revision_no, message`;
   const smsFallbacks = await createFallbacks(db, droppedWa, 'SMS');
   await enqueueSends(queues, 'SMS', smsFallbacks, traceId);
 
@@ -107,13 +107,16 @@ export async function sweepReceipts(db: Db, queues: NotificationQueues, config: 
 }
 
 /** Create the other-channel notification for each candidate (if it does not exist: unique key). */
-async function createFallbacks(db: Db, rows: { candidate_id: string; roll_number: string; revision_id: string; revision_no: number }[], channel: 'SMS' | 'WHATSAPP') {
+type FallbackSource = { candidate_id: string; roll_number: string; kind: string; revision_id: string; revision_no: number; message: string | null };
+
+async function createFallbacks(db: Db, rows: FallbackSource[], channel: 'SMS' | 'WHATSAPP') {
   if (rows.length === 0) return [];
   const created = await db.$queryRaw<{ id: string }[]>`
-    INSERT INTO notifications (id, candidate_id, roll_number, revision_id, revision_no, channel, purpose, status, queued_at)
-    SELECT gen_random_uuid(), c, r, rev, no, ${channel}::"Channel", 'FALLBACK', 'QUEUED'::"NotificationStatus", ${now()}
-      FROM unnest(${rows.map((x) => x.candidate_id)}::uuid[], ${rows.map((x) => x.roll_number)}::text[],
-                  ${rows.map((x) => x.revision_id)}::uuid[], ${rows.map((x) => x.revision_no)}::int[]) AS t(c, r, rev, no)
+    INSERT INTO notifications (id, candidate_id, roll_number, kind, revision_id, revision_no, message, channel, purpose, status, queued_at)
+    SELECT gen_random_uuid(), c, r, k, rev, no, msg, ${channel}::"Channel", 'FALLBACK', 'QUEUED'::"NotificationStatus", ${now()}
+      FROM unnest(${rows.map((x) => x.candidate_id)}::uuid[], ${rows.map((x) => x.roll_number)}::text[], ${rows.map((x) => x.kind)}::text[],
+                  ${rows.map((x) => x.revision_id)}::uuid[], ${rows.map((x) => x.revision_no)}::int[], ${rows.map((x) => x.message)}::text[])
+           AS t(c, r, k, rev, no, msg)
     ON CONFLICT (candidate_id, revision_id, channel) DO NOTHING
     RETURNING id::text`;
   return created.map((c) => c.id);

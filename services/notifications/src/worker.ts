@@ -1,5 +1,6 @@
 import { EVENT_TYPES, createRedis, createWorker, logger, onShutdown, startClockSync, startEventConsumer } from '@pariksha/shared';
 import { onAlertRaised } from './alerts';
+import { onCandidatesMoved } from './moves';
 import { loadConfig } from './config';
 import { prisma, type Tx } from './db';
 import { dispatchDepartmentDeliveries, ensureDepartments } from './departments';
@@ -9,7 +10,7 @@ import { sendNotification, sweepReceipts } from './sending';
 import { HttpVendorClient } from './vendors';
 
 // Background worker for notifications (any number of copies may run):
-//  - "notifications.events": ResultPublished, AlertRaised
+//  - "notifications.events": ResultPublished, AlertRaised, CandidatesMoved (centre cancelled)
 //  - notifications.import: create a revision's notifications and department deliveries
 //  - notifications.sms / .whatsapp: send, under a GLOBAL rate limit per vendor
 //  - every 2 s: receipt timeouts and fallbacks; department webhook deliveries
@@ -29,6 +30,7 @@ const eventWorker = startEventConsumer({
   handlers: {
     [EVENT_TYPES.ResultPublished]: (event, tx: Tx) => onResultPublished(event, tx, queues),
     [EVENT_TYPES.AlertRaised]: onAlertRaised,
+    [EVENT_TYPES.CandidatesMoved]: (event, tx: Tx) => onCandidatesMoved(event, tx, { queues, config }),
   },
 });
 

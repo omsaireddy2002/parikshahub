@@ -69,8 +69,16 @@ model Notification {
   id              String             @id @default(uuid()) @db.Uuid
   candidateId     String             @map("candidate_id") @db.Uuid
   rollNumber      String             @map("roll_number")
+  /// What the candidate is told about: RESULT (a result revision went live) or
+  /// CENTRE_CHANGE (their centre was cancelled and they have a new seat, Scenario 3).
+  kind            String             @default("RESULT")
+  /// The id of what they are told about: the result revision, or the centre cancellation.
+  /// One notification per candidate, per subject, per channel (unique key below).
   revisionId      String             @map("revision_id") @db.Uuid
+  /// Revision number for RESULT; 0 for CENTRE_CHANGE.
   revisionNo      Int                @map("revision_no")
+  /// Text to send when it is not the standard result message (e.g. the new centre).
+  message         String?
   channel         Channel
   /// PRIMARY (routing decision) or FALLBACK (the other channel did not deliver).
   purpose         String

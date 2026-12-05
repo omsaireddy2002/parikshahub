@@ -3,13 +3,14 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { Queue, Worker } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createRedis, departmentSecret, hmacSha256Hex, setLocalClockOffset, signWebhook, verifyWebhook } from '@pariksha/shared';
+import { createEvent, createRedis, departmentSecret, hmacSha256Hex, setLocalClockOffset, signWebhook, verifyWebhook } from '@pariksha/shared';
 import { createDepartmentSimulator } from '../../../simulators/src/department/app';
 import { PrismaClient } from '../generated/prisma';
 import type { NotificationsConfig } from '../src/config';
 import { backoffMs, dispatchDepartmentDeliveries, ensureDepartments } from '../src/departments';
 import { archiveSha256, importRevision, type ArchiveRow } from '../src/intake';
 import { checkNotificationInvariants } from '../src/invariants';
+import { onCandidatesMoved } from '../src/moves';
 import { createNotificationQueues } from '../src/queues';
 import { primaryChannel } from '../src/routing';
 import { handleReceipt, notificationReport, sendNotification, sweepReceipts } from '../src/sending';
@@ -192,6 +193,37 @@ describe('notifications', () => {
     const report = await notificationReport(prisma, revisionId);
     expect(report.unreached).toContain(wa.rollNumber);
     expect(report.candidates.unreached).toBe(1);
+  });
+
+  it('a centre change is notified once per candidate per channel, even redelivered; its fallback keeps the message', async () => {
+    const cancellationId = randomUUID();
+    const moves = rows(40).map((r) => ({
+      applicantId: r.applicantId,
+      rollNumber: r.rollNumber,
+      kind: 'CENTRE_CANCELLED' as const,
+      from: { centreId: 'C007', shift: 1, seatNumber: 5 },
+      to: { centreId: 'C012', centreName: 'Exam Centre C012', districtCode: 'D12', shift: 1, seatNumber: 301 },
+    }));
+    const event = (batch: typeof moves) =>
+      createEvent({ type: 'CandidatesMoved', version: 1, producer: 'allocation', payload: { cancellationId, runId: randomUUID(), centreId: 'C007', shift: null, reason: 'flooded', batchNo: 0, batchCount: 1, moves: batch } });
+    const deps = { queues, config };
+    for (const e of [event(moves), event(moves), event(moves.slice(0, 10))]) {
+      const after = await prisma.$transaction((tx) => onCandidatesMoved(e, tx, deps));
+      if (after) await after();
+    }
+    const created = await prisma.notification.findMany({ where: { revisionId: cancellationId } });
+    expect(created).toHaveLength(40);
+    expect(created.every((n) => n.kind === 'CENTRE_CHANGE' && n.message!.includes('Exam Centre C012'))).toBe(true);
+
+    const vendor = new FakeVendor();
+    for (const n of created.filter((x) => x.channel === 'SMS')) await sendNotification(prisma, vendor, config, n.id);
+    expect(vendor.sends.every((s) => s.input.text.includes('C012'))).toBe(true);
+    setLocalClockOffset(config.smsReceiptTimeoutMs + 1000);
+    await sweepReceipts(prisma, queues, config);
+    const fallbacks = await prisma.notification.findMany({ where: { revisionId: cancellationId, purpose: 'FALLBACK' } });
+    expect(fallbacks.length).toBe(created.filter((x) => x.channel === 'SMS').length);
+    expect(fallbacks.every((f) => f.kind === 'CENTRE_CHANGE' && f.message!.includes('C012'))).toBe(true);
+    expect((await checkNotificationInvariants(prisma)).every((x) => x.passed)).toBe(true);
   });
 
   it('rejects receipts with a bad signature', async () => {
