@@ -26,7 +26,7 @@ export const KEY_SEED = 2026;
 
 export async function resetScoring(): Promise<void> {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE normalised_marks, normalisation_versions, rescore_processes, scores, sheet_conflicts, sheets, manifest_items,
+    `TRUNCATE question_decisions, objections, normalised_marks, normalisation_versions, rescore_processes, scores, sheet_conflicts, sheets, manifest_items,
               scan_batches, answer_key_versions, roster_entries, roster_batches, roster_runs, outbox, processed_events`,
   );
   await Promise.all(Object.values(queues).map((q) => q.obliterate({ force: true })));

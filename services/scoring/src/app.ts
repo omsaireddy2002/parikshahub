@@ -1,9 +1,10 @@
 import type Redis from 'ioredis';
-import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, requireInternalToken } from '@pariksha/shared';
+import { allow, createServiceApp, devRoutesEnabled, ownApplicantOnly, requireInternalToken, userOf } from '@pariksha/shared';
 import type { Db } from './db';
 import { checkScoringInvariants } from './invariants';
 import { keyEntries, publishKey } from './keys';
 import { marksChanges } from './marks';
+import { decideQuestion, fileObjections, objectionSummary, ObjectionRefused, revisionDraft } from './objections';
 import { rescoreCounts } from './process';
 import { publicationReadiness } from './readiness';
 import type { ScoringQueues } from './queues';
@@ -67,13 +68,65 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
       app.post('/keys', allow('SUBJECT_EXPERT'), async (req, res) => {
         const r = await publishKey(db, req.body ?? {});
         if (!r.ok) return void res.status(400).json({ error: r.error });
-        res.status(201).json({ keyVersionId: r.key.id, shift: r.key.shift, version: r.key.version, status: r.key.status });
+        res.status(201).json({ keyVersionId: r.key.id, shift: r.key.shift, version: r.key.version, status: r.key.status, objectionsCloseAt: r.key.objectionsCloseAt });
       });
 
       /** Every published version of a shift's key (keys are public once published). */
       app.get('/keys/:shift', async (req, res) => {
         const keys = await db.answerKeyVersion.findMany({ where: { shift: Number(req.params.shift) }, orderBy: { version: 'asc' } });
         res.json(keys.map((k) => ({ keyVersionId: k.id, shift: k.shift, version: k.version, status: k.status, reason: k.reason, publishedAt: k.publishedAt, answers: keyEntries(k) })));
+      });
+
+      // ---------------- Objections to a provisional key (Scenario 9) ----------------
+
+      const refused = (res: import('express').Response, err: unknown) => {
+        if (err instanceof ObjectionRefused) return void res.status(err.status).json({ error: err.message });
+        throw err;
+      };
+
+      /**
+       * File objections to questions of the candidate's own shift's provisional key: { questions: [12, 47] }.
+       * The candidate is taken from the login (trusted tooling may name one with applicantId).
+       * Then pay ₹100 per question through payments (purpose OBJECTION, reference returned here).
+       */
+      app.post('/objections', allow('CANDIDATE'), async (req, res) => {
+        const user = userOf(req);
+        const applicantId = user?.role === 'CANDIDATE' ? user.applicantId : String((req.body ?? {}).applicantId ?? '');
+        if (!applicantId || !UUID.test(applicantId)) return void res.status(400).json({ error: 'applicantId required' });
+        try {
+          res.status(201).json(await fileObjections(db, applicantId, (req.body ?? {}).questions));
+        } catch (err) {
+          refused(res, err);
+        }
+      });
+
+      app.get('/candidates/:applicantId/objections', allow('CANDIDATE', 'HELPDESK', 'SUBJECT_EXPERT'), ownApplicantOnly('applicantId'), async (req, res) => {
+        if (!UUID.test(String(req.params.applicantId))) return void res.status(400).json({ error: 'invalid id' });
+        res.json(await db.objection.findMany({ where: { applicantId: String(req.params.applicantId) }, orderBy: [{ keyVersionId: 'asc' }, { question: 'asc' }] }));
+      });
+
+      /** Per question: objections filed, paid, and the decision. */
+      app.get('/keys/:keyVersionId/objections', allow('SUBJECT_EXPERT', 'CONTROLLER'), async (req, res) => {
+        if (!UUID.test(String(req.params.keyVersionId))) return void res.status(400).json({ error: 'invalid id' });
+        res.json(await objectionSummary(db, String(req.params.keyVersionId)));
+      });
+
+      /** Uphold or reject one question (after the window closes). Final; applies to every objection on it. */
+      app.post('/keys/:keyVersionId/decisions', allow('SUBJECT_EXPERT'), async (req, res) => {
+        if (!UUID.test(String(req.params.keyVersionId))) return void res.status(400).json({ error: 'invalid id' });
+        try {
+          res.json(await decideQuestion(db, String(req.params.keyVersionId), req.body ?? {}));
+        } catch (err) {
+          refused(res, err);
+        }
+      });
+
+      /** The provisional key with every upheld change applied: publish it with POST /keys. */
+      app.get('/keys/:keyVersionId/revision-draft', allow('SUBJECT_EXPERT'), async (req, res) => {
+        if (!UUID.test(String(req.params.keyVersionId))) return void res.status(400).json({ error: 'invalid id' });
+        const d = await revisionDraft(db, String(req.params.keyVersionId));
+        if (!d) return void res.status(404).json({ error: 'no such key version' });
+        res.json(d);
       });
 
       // ---------------- Re-scoring processes ----------------
@@ -184,7 +237,7 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
         /** DEV ONLY: forget every sheet, score, key, process and normalisation (keeps the roster). */
         app.post('/dev/scoring/reset', requireInternalToken, async (_req, res) => {
           await db.$executeRawUnsafe(
-            'TRUNCATE normalised_marks, normalisation_versions, rescore_processes, scores, sheet_conflicts, sheets, manifest_items, scan_batches, answer_key_versions',
+            'TRUNCATE question_decisions, objections, normalised_marks, normalisation_versions, rescore_processes, scores, sheet_conflicts, sheets, manifest_items, scan_batches, answer_key_versions',
           );
           await Promise.all(Object.values(queues).map((q) => q.obliterate({ force: true })));
           res.json({ reset: true });

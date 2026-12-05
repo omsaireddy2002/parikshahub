@@ -10,13 +10,19 @@ import { validateKey, type KeyEntry } from './rules';
  */
 export async function publishKey(
   db: Db,
-  input: { shift: number; status: 'PROVISIONAL' | 'FINAL'; reason: string; answers: unknown },
+  input: { shift: number; status: 'PROVISIONAL' | 'FINAL'; reason: string; answers: unknown; objectionsCloseAt?: unknown },
 ): Promise<{ ok: true; key: AnswerKeyVersion } | { ok: false; error: string }> {
   if (![1, 2, 3].includes(input.shift)) return { ok: false, error: 'shift must be 1, 2 or 3' };
   if (input.status !== 'PROVISIONAL' && input.status !== 'FINAL') return { ok: false, error: 'status must be PROVISIONAL or FINAL' };
   if (typeof input.reason !== 'string' || input.reason.trim().length === 0) return { ok: false, error: 'reason is required' };
   const parsed = validateKey(input.answers);
   if (!parsed.ok) return parsed;
+  // A provisional key takes objections until objectionsCloseAt (default: 3 days after publication).
+  let closesAt: Date | null = null;
+  if (input.status === 'PROVISIONAL') {
+    closesAt = input.objectionsCloseAt ? new Date(String(input.objectionsCloseAt)) : new Date(now().getTime() + OBJECTION_WINDOW_MS);
+    if (Number.isNaN(closesAt.getTime()) || closesAt.getTime() <= now().getTime()) return { ok: false, error: 'objectionsCloseAt must be a future ISO timestamp' };
+  }
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -31,6 +37,7 @@ export async function publishKey(
             answers: parsed.key as unknown as Prisma.InputJsonValue,
             reason: input.reason.trim(),
             publishedAt: now(),
+            objectionsCloseAt: closesAt,
           },
         });
         const payload: KeyRevisedV1 = {
@@ -57,6 +64,8 @@ export async function publishKey(
 }
 
 class KeyRejected extends Error {}
+
+export const OBJECTION_WINDOW_MS = Number(process.env.OBJECTION_WINDOW_MS ?? 3 * 24 * 60 * 60_000);
 
 export async function latestKey(db: Db | Tx, shift: number): Promise<AnswerKeyVersion | null> {
   return db.answerKeyVersion.findFirst({ where: { shift }, orderBy: { version: 'desc' } });

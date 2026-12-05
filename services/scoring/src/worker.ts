@@ -3,6 +3,7 @@ import { prisma, type Tx } from './db';
 import { onKeyRevised, onShiftRescored } from './process';
 import { closeQueues, createScoringQueues, SCORING_QUEUES } from './queues';
 import { onSeatsAssigned } from './roster';
+import { onObjectionPaid } from './objections';
 import { SheetStorage } from './storage';
 import { startScoringConsumers } from './workers';
 
@@ -25,6 +26,7 @@ const eventWorker = startEventConsumer({
   transactionTimeoutMs: 60_000,
   handlers: {
     [EVENT_TYPES.SeatsAssigned]: onSeatsAssigned,
+    [EVENT_TYPES.ObjectionPaid]: onObjectionPaid,
     [EVENT_TYPES.KeyRevised]: (event, tx: Tx) => onKeyRevised(event, tx, queues),
     [EVENT_TYPES.ShiftRescored]: (event, tx: Tx) => onShiftRescored(event, tx, queues),
     'system.ping': async (event, _tx: Tx) => {

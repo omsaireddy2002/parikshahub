@@ -93,6 +93,8 @@ model AnswerKeyVersion {
   answers     Json
   reason      String
   publishedAt DateTime  @map("published_at")
+  /// PROVISIONAL keys: objections are accepted until this moment (controllable clock).
+  objectionsCloseAt DateTime? @map("objections_close_at")
 
   @@unique([shift, version])
   @@map("answer_key_versions")
@@ -262,4 +264,42 @@ model NormalisedMark {
 
   @@id([normalisationVersionId, applicantId])
   @@map("normalised_marks")
+}
+
+// ---------------------------------------------------------------------------
+// Answer key objections (Scenario 9). Scoring owns objections and decisions;
+// payments owns the money (ObjectionFiled -> fee, ObjectionPaid -> paidAt,
+// ObjectionDecided -> refund if upheld).
+// ---------------------------------------------------------------------------
+
+/// One candidate's objection to one question of their shift's provisional key.
+model Objection {
+  id           String    @id @default(uuid()) @db.Uuid
+  applicantId  String    @map("applicant_id") @db.Uuid
+  keyVersionId String    @map("key_version_id") @db.Uuid
+  shift        Int
+  question     Int
+  filedAt      DateTime  @map("filed_at")
+  /// Set when payments reports the ₹100 paid (ObjectionPaid).
+  paidAt       DateTime? @map("paid_at")
+  /// UPHELD or REJECTED once the subject expert decides the question (same for everyone).
+  decision     String?
+
+  @@unique([applicantId, keyVersionId, question])
+  @@index([keyVersionId, question])
+  @@map("objections")
+}
+
+/// The subject expert's decision on one question of a provisional key. Final.
+model QuestionDecision {
+  keyVersionId String   @map("key_version_id") @db.Uuid
+  question     Int
+  decision     String // UPHELD | REJECTED
+  reason       String
+  /// For UPHELD: what the revised key should say ({ accepted: [...] } or { dropped: true }).
+  change       Json?
+  decidedAt    DateTime @map("decided_at")
+
+  @@id([keyVersionId, question])
+  @@map("question_decisions")
 }
