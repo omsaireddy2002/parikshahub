@@ -25,10 +25,38 @@ web UI. Each service applies its own migrations on start.
 | allocation | http://localhost:3002/health               |
 | scoring    | http://localhost:3003/health               |
 | results    | http://localhost:3004/health               |
+| identity   | http://localhost:3005/health               |
+| **web UI** | **http://localhost:8080** (all APIs under /api/<service>/) |
 | web        | http://localhost:8080                      |
 | payment gateway simulator | http://localhost:4001/admin/faults |
 | scanning hub simulator | http://localhost:4002/health |
 | MinIO      | http://localhost:9001 (minioadmin / minioadmin) |
+
+## Open the UI and log in
+
+After `docker compose up --build`, open **http://localhost:8080**. The demo logins below are created
+automatically by the `demo-seed` job (run it again any time: `docker compose run --rm demo-seed`).
+
+**Demo credentials only: fictional people, never reuse these passwords anywhere.**
+
+| Role | Username | Password | What the page shows |
+|------|----------|----------|---------------------|
+| Exam controller | `controller` | `Controller@2026` | allocation runs, admit card progress, result publication, demo clock, System health |
+| Finance | `finance` | `Finance@2026` | fees, refunds, invariant 1 check |
+| Subject expert | `expert` | `Expert@2026` | answer key versions, publish a revision, re-scoring processes |
+| Scanning operator | `scanner` | `Scanner@2026` | batches per hub, missing sheets, review queue |
+| Helpdesk | `helpdesk` | `Helpdesk@2026` | find a candidate: admit card status, why marks changed (no photo) |
+| Department | `department` | `Department@2026` | published result revisions |
+| Candidate (fee unpaid) | `candidate1` | `Candidate1@2026` | Asha Demo, DOB 1998-04-17: try the Pay button |
+| Candidate (fee paid) | `candidate2` | `Candidate2@2026` | Ravi Demo, DOB 1999-11-02 |
+| Candidate (fee waived) | `candidate3` | `Candidate3@2026` | Meena Demo, DOB 2000-01-25 |
+
+Roll numbers are printed by the seed (on a fresh platform: R100000001, R100000002, R100000003).
+Result lookup needs no login (`#/results`, roll number + date of birth).
+
+To see the demo candidates go all the way to a published result, run Scenario 12
+(`docker compose run --rm scenarios run 12 --seed 42`): it allocates, uploads a sheet for every
+candidate on the roster (the demo ones included), scores with FINAL keys and publishes.
 
 ## Run the tests
 
@@ -103,10 +131,11 @@ services/payments   Express API + worker, own Prisma schema and migrations
 services/allocation Express API + worker, own Prisma schema and migrations
 services/scoring    Express API + worker, own Prisma schema and migrations
 services/results    Express API + worker: publication, revisions, result-day read model
+services/identity   Express API: logins, roles, access tokens
 loadtest/           k6 script and runner for result lookups
 simulators/         payment gateway simulator (SMS, WhatsApp, scanning hub, department to come)
 scenarios/          seeded scenario runner
-web/                React + Vite UI (placeholder)
+web/                React + Vite UI (one page per role) and the nginx proxy to every service
 docs/               solution, events, operations, OpenAPI
 infra/postgres      database-per-service init script
 ```

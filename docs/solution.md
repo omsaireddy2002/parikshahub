@@ -61,6 +61,25 @@
   reason, older revisions are kept, and a candidate whose result changed can see what and why.
 - R27. A lookup returns only the requester's own result and reveals nothing about anyone else.
 
+### Roles and access (invariant 10)
+
+| Role | Why it exists (from the brief) | May do |
+|------|-------------------------------|--------|
+| CANDIDATE | applicants pay, get cards, see results | read **only their own** application, seat, fee, admit card, marks explanation; pay their own fee; replace their own photo |
+| CONTROLLER | the controller of examinations / board admin | start allocation runs, see admit card progress, schedule publication and revisions, move the demo clock, see every service's invariant checks |
+| FINANCE | "Finance" owns fees and refunds | see fees, refunds and the invariant 1 check; run reconciliation / refund passes |
+| SUBJECT_EXPERT | "Subject experts" publish keys | publish answer key versions; see re-scoring processes, normalisation, marks explanations |
+| SCANNING_OPERATOR | the scanning agency's hubs | create batches, upload sheets (hubs as machine clients use the internal token), see batches, missing sheets and the review queue |
+| HELPDESK | "Candidate helpdesk" calls | find a candidate by roll number, see fee, admit card status (not the card), marks explanation; **never the photo or the answer sheet** |
+| DEPARTMENT | "Recruiting departments" | see published result revisions (signed selection notifications come with Scenario 14) |
+
+Enforced on the server, on every route, by shared middleware: `allow(...roles)` and, for routes that
+take an applicant id, `ownApplicantOnly`, which answers 404 (not 403) for someone else's id so a
+candidate cannot even learn that another id exists. Machine clients (scenario runner, simulators,
+workers) use the internal token, which every service accepts as role INTERNAL; the web proxy
+strips it from browser requests. Public without login: submitting an application, the QR `/verify`
+page, result lookup (roll number + date of birth, rate limited), published answer keys, health.
+
 ## 2. Conflicts and open questions, and what we decided
 
 | Question | Decision |
@@ -277,6 +296,28 @@ invariant check recomputes the checksum, and the archive can restore the rows if
 5 seconds and reloads whatever is missing, pointer last. Wiping Redis costs a few seconds of database
 fallback, not an outage.
 
+**DR26. Result lookups are rate limited in Redis, per IP and per roll number.** 120 lookups per IP
+per minute (generous: colleges and cyber cafes share IPs) and 10 failed lookups per roll number per 15
+minutes (what actually stops guessing a date of birth, from any number of IPs). Counters live in
+Redis so they hold across all results containers. 429 with Retry-After. Trade-off: someone who knows a
+roll number can lock its owner out for 15 minutes by failing on purpose; accepted over guessable dates
+of birth. If Redis is down, lookups are allowed (served from the database). Trusted tooling (the
+scenario runner, the load test) sends the internal token and is exempt.
+
+**DR27. Authentication: a small identity service issuing 15-minute JWTs; every service verifies.**
+Identity owns users (bcrypt hashes, cost 10) and signs HS256 tokens with role, applicant id and
+department; shared middleware verifies them in every service and authorises per route. No refresh
+tokens (log in again after 15 minutes; a stolen token is short-lived). Wrong username and wrong
+password take the same time and get the same answer; 10 failures per username per 15 minutes lock
+the login. *Trade-offs:* one shared secret (HS256) means any service could mint tokens; production
+would sign with a private key (RS256) and give services only the public key. Tokens cannot be
+revoked before they expire (acceptable at 15 minutes).
+
+**DR28. The web UI talks to services through one nginx origin, re-resolving names.** `/api/<service>/`
+is proxied, so the browser needs no CORS and never sees internal addresses. nginx resolves service
+names through Docker's DNS at request time: resolving them once at start-up sent requests to the
+wrong containers after the scenarios restarted containers and their IPs changed (found while testing).
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
@@ -328,8 +369,8 @@ fallback, not an outage.
 - Sheets uploaded after a normalisation do not trigger a new one on their own; the next key
   publication (or a manual trigger, not built yet) does.
 - Answer keys are published with the internal token; there are no subject-expert logins yet.
-- Publications and revisions are scheduled with the internal token (no board-admin login yet). Result
-  lookups have no rate limiting, so dates of birth could be guessed for a known roll number.
+- Logins are username + password only (no second factor, no password reset, no self-registration of
+  candidate logins: demo logins are seeded). Tokens are HS256 with one shared secret (see DR27).
 - Results learns candidates only from CandidatesRegistered, which started with this step: applications
   stored before it never reached results (a fresh clone has none).
 - Unexplained: one test run hung in the Docker CLI before the test container started (stopped after
