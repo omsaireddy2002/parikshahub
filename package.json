@@ -9,6 +9,7 @@
     "services/scoring",
     "services/results",
     "services/identity",
+    "services/notifications",
     "simulators",
     "scenarios",
     "web"

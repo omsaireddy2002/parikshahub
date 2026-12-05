@@ -51,6 +51,15 @@ x-service-health: &service-health
   retries: 30
   start_period: 10s
 
+# Notifications: vendor receipt signing, department webhook secrets, simulator addresses. Dev values, not secrets.
+x-notify-env: &notify-env
+  VENDOR_HMAC_SECRET: dev-vendor-secret
+  DEPARTMENT_SECRET_SEED: dev-department-secret-seed
+  SMS_VENDOR_URL: http://sms-vendor:4003
+  WHATSAPP_VENDOR_URL: http://whatsapp-vendor:4004
+  DEPARTMENT_SIM_URL: http://department-sim:4005
+  RECEIPT_BASE_URL: http://notifications:3000
+
 # Where the scenario runner (and the end-to-end test) finds the system.
 x-scenario-env: &scenario-env
   PAYMENTS_URL: http://payments:3000
@@ -60,6 +69,10 @@ x-scenario-env: &scenario-env
   IDENTITY_URL: http://identity:3000
   GATEWAY_URL: http://payment-gateway:4001
   HUB_URL: http://scanning-hub:4002
+  NOTIFICATIONS_URL: http://notifications:3000
+  SMS_VENDOR_URL: http://sms-vendor:4003
+  WHATSAPP_VENDOR_URL: http://whatsapp-vendor:4004
+  DEPARTMENT_SIM_URL: http://department-sim:4005
 
 # Everything the scenarios touch, up and ready.
 x-platform-ready: &platform-ready
@@ -87,6 +100,16 @@ x-platform-ready: &platform-ready
     condition: service_started
   identity:
     condition: service_healthy
+  notifications:
+    condition: service_healthy
+  notifications-worker:
+    condition: service_started
+  sms-vendor:
+    condition: service_healthy
+  whatsapp-vendor:
+    condition: service_healthy
+  department-sim:
+    condition: service_healthy
 
 x-infra-ready: &infra-ready
   postgres:
@@ -98,6 +121,9 @@ services:
   # ---------- Infrastructure ----------
   postgres:
     image: postgres:16-alpine
+    # Every service and worker copy keeps its own connection pool (Prisma: 2 x CPUs + 1 each);
+    # with ~20 processes the default of 100 runs out under load (seen in Scenario 14).
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -226,6 +252,20 @@ services:
     depends_on: *infra-ready
     healthcheck: *service-health
 
+  # Notifies candidates (SMS / WhatsApp) and departments (signed webhooks) when results go live.
+  notifications:
+    <<: *app
+    working_dir: /repo/services/notifications
+    command: ["npm", "start"]
+    environment:
+      <<: [*app-env, *notify-env]
+      SERVICE_NAME: notifications
+      PORT: "3000"
+      DATABASE_URL: postgresql://notifications_svc:notifications_svc@postgres:5432/notifications_db
+    ports: ["3006:3000"]
+    depends_on: *infra-ready
+    healthcheck: *service-health
+
   # One-shot: demo logins (one per role) and demo candidates. Safe to run again.
   demo-seed:
     <<: *app
@@ -302,6 +342,21 @@ services:
       results:
         condition: service_healthy
 
+  notifications-worker:
+    <<: *app
+    working_dir: /repo/services/notifications
+    command: ["npm", "run", "start:worker"]
+    # Two copies: the vendor rate limits are global (in Redis), so more copies never send faster.
+    deploy:
+      replicas: 2
+    environment:
+      <<: [*app-env, *s3-env, *notify-env]
+      SERVICE_NAME: notifications-worker
+      DATABASE_URL: postgresql://notifications_svc:notifications_svc@postgres:5432/notifications_db
+    depends_on:
+      notifications:
+        condition: service_healthy
+
   scoring-worker:
     <<: *app
     working_dir: /repo/services/scoring
@@ -353,6 +408,57 @@ services:
       <<: *service-health
       test: ["CMD", "node", "-e", "fetch('http://localhost:4002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
+  sms-vendor:
+    <<: *app
+    working_dir: /repo/simulators
+    command: ["npm", "run", "start:messaging-vendor"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: sms-vendor
+      VENDOR_NAME: sms
+      PORT: "4003"
+      VENDOR_HMAC_SECRET: dev-vendor-secret
+      CAPACITY_PER_SECOND: "100"
+      DROP_RATE: "0.02"
+      RECEIPT_DELAY_MS: "1000"
+    ports: ["4003:4003"]
+    healthcheck:
+      <<: *service-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  whatsapp-vendor:
+    <<: *app
+    working_dir: /repo/simulators
+    command: ["npm", "run", "start:messaging-vendor"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: whatsapp-vendor
+      VENDOR_NAME: whatsapp
+      PORT: "4004"
+      VENDOR_HMAC_SECRET: dev-vendor-secret
+      CAPACITY_PER_SECOND: "2000"
+      DROP_RATE: "0"
+      # Reliable, but receipts arrive late.
+      RECEIPT_DELAY_MS: "15000"
+    ports: ["4004:4004"]
+    healthcheck:
+      <<: *service-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  department-sim:
+    <<: *app
+    working_dir: /repo/simulators
+    command: ["npm", "run", "start:department"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: department-sim
+      PORT: "4005"
+      DEPARTMENT_SECRET_SEED: dev-department-secret-seed
+    ports: ["4005:4005"]
+    healthcheck:
+      <<: *service-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
   # ---------- Web UI ----------
   # The web UI (static files) and the /api proxy to every service, on one origin.
   web:
@@ -373,6 +479,8 @@ services:
         condition: service_healthy
       results:
         condition: service_healthy
+      notifications:
+        condition: service_healthy
       payment-gateway:
         condition: service_healthy
 
@@ -390,9 +498,10 @@ services:
         DATABASE_URL=$$ALLOCATION_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/allocation &&
         DATABASE_URL=$$SCORING_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/scoring &&
         DATABASE_URL=$$RESULTS_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/results &&
+        DATABASE_URL=$$NOTIFICATIONS_TEST_DATABASE_URL npm run migrate:deploy -w @pariksha/notifications &&
         npx vitest run
     environment:
-      <<: [*app-env, *scenario-env, *s3-env, *cards-env]
+      <<: [*app-env, *scenario-env, *s3-env, *cards-env, *notify-env]
       SERVICE_NAME: tests
       LOG_LEVEL: warn
       # Tests run against their own database, migrated with the payments schema
@@ -402,6 +511,7 @@ services:
       ALLOCATION_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=allocation
       SCORING_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=scoring
       RESULTS_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=results
+      NOTIFICATIONS_TEST_DATABASE_URL: postgresql://test_runner:test_runner@postgres:5432/test_db?schema=notifications
     # FAULT INJECTION ONLY: the end-to-end scenario tests kill and restart worker
     # containers through the Docker API (scenarios/src/docker.ts).
     volumes:

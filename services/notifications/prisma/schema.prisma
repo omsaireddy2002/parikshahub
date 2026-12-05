@@ -1,0 +1,142 @@
+// Schema for the notifications service: candidate SMS/WhatsApp notifications,
+// department webhooks, and alerts. Only this service connects to notifications_db.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model OutboxEvent {
+  id          BigInt    @id @default(autoincrement())
+  eventId     String    @unique @map("event_id") @db.Uuid
+  type        String
+  version     Int
+  traceId     String    @map("trace_id")
+  envelope    Json
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([publishedAt, id])
+  @@map("outbox")
+}
+
+model ProcessedEvent {
+  consumer    String
+  eventId     String   @map("event_id") @db.Uuid
+  eventType   String   @map("event_type")
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@id([consumer, eventId])
+  @@map("processed_events")
+}
+
+enum Channel {
+  SMS
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  QUEUED // waiting for its turn under the vendor's rate limit
+  SENT // accepted by the vendor; waiting for a delivery receipt
+  DELIVERED // delivery receipt received
+  PRESUMED_DROPPED // no receipt in time: never re-sent on this channel; another channel is tried
+  FAILED // the vendor refused it for good
+}
+
+/// A result revision being notified (bookkeeping per revision).
+model RevisionNotice {
+  revisionId   String   @id @map("revision_id") @db.Uuid
+  revisionNo   Int      @map("revision_no")
+  publicationId String  @map("publication_id") @db.Uuid
+  candidates   Int
+  smsShare     Float    @map("sms_share")
+  liveFrom     DateTime @map("live_from")
+  importedAt   DateTime @map("imported_at")
+
+  @@map("revision_notices")
+}
+
+/// One message to one candidate about one revision on one channel.
+/// Unique (candidate, revision, channel): invariant 9, no candidate gets the
+/// same notification twice on the same channel, whatever retries or workers do.
+/// The row id is the idempotency key sent to the vendor.
+model Notification {
+  id              String             @id @default(uuid()) @db.Uuid
+  candidateId     String             @map("candidate_id") @db.Uuid
+  rollNumber      String             @map("roll_number")
+  revisionId      String             @map("revision_id") @db.Uuid
+  revisionNo      Int                @map("revision_no")
+  channel         Channel
+  /// PRIMARY (routing decision) or FALLBACK (the other channel did not deliver).
+  purpose         String
+  status          NotificationStatus
+  vendorMessageId String?            @map("vendor_message_id")
+  queuedAt        DateTime           @map("queued_at")
+  sentAt          DateTime?          @map("sent_at")
+  deliveredAt     DateTime?          @map("delivered_at")
+  attempts        Int                @default(0)
+  lastError       String?            @map("last_error")
+
+  @@unique([candidateId, revisionId, channel])
+  @@index([status, channel, sentAt])
+  @@index([revisionId, candidateId])
+  @@map("notifications")
+}
+
+/// A recruiting department and where it receives signed notifications.
+model Department {
+  code        String @id
+  name        String
+  endpointUrl String @map("endpoint_url")
+  /// HMAC secret shared with the department (dev: derived from a seed).
+  secret      String
+
+  @@map("departments")
+}
+
+enum DeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED // gave up after the retry window (3 days); an alert is raised
+}
+
+/// The outbox per department: one row per department per revision, delivered
+/// strictly in revision order with exponential backoff.
+model DepartmentDelivery {
+  id             String         @id @default(uuid()) @db.Uuid
+  departmentCode String         @map("department_code")
+  revisionId     String         @map("revision_id") @db.Uuid
+  revisionNo     Int            @map("revision_no")
+  payload        Json
+  status         DeliveryStatus
+  attempts       Int            @default(0)
+  nextAttemptAt  DateTime       @map("next_attempt_at")
+  lastError      String?        @map("last_error")
+  createdAt      DateTime       @map("created_at")
+  deliveredAt    DateTime?      @map("delivered_at")
+
+  @@unique([departmentCode, revisionId])
+  @@index([status, departmentCode, revisionNo])
+  @@map("department_deliveries")
+}
+
+/// Something a person must look at (corrupt sheet, a department unreachable for days).
+model Alert {
+  id        BigInt   @id @default(autoincrement())
+  alertType String   @map("alert_type")
+  severity  String
+  audience  String
+  message   String
+  details   Json
+  traceId   String?  @map("trace_id")
+  raisedAt  DateTime @map("raised_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([audience, createdAt])
+  @@map("alerts")
+}

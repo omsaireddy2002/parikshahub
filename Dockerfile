@@ -16,6 +16,7 @@ COPY services/allocation/package.json services/allocation/
 COPY services/scoring/package.json services/scoring/
 COPY services/results/package.json services/results/
 COPY services/identity/package.json services/identity/
+COPY services/notifications/package.json services/notifications/
 COPY simulators/package.json simulators/
 COPY scenarios/package.json scenarios/
 COPY web/package.json web/
@@ -23,7 +24,7 @@ RUN npm ci --no-audit --no-fund
 
 COPY . .
 RUN npm run prisma:generate \
-    && npm run build -w @pariksha/shared -w @pariksha/payments -w @pariksha/allocation -w @pariksha/scoring -w @pariksha/results -w @pariksha/identity \
+    && npm run build -w @pariksha/shared -w @pariksha/payments -w @pariksha/allocation -w @pariksha/scoring -w @pariksha/results -w @pariksha/identity -w @pariksha/notifications \
        -w @pariksha/simulators -w @pariksha/scenarios
 
 ENV NODE_ENV=production

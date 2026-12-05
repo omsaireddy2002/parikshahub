@@ -24,5 +24,6 @@ create_db allocation_db allocation_svc
 create_db scoring_db    scoring_svc
 create_db results_db    results_svc
 create_db identity_db   identity_svc
+create_db notifications_db notifications_svc
 # Used only by the automated tests, so they never touch a service's data.
 create_db test_db       test_runner
