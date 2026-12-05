@@ -67,6 +67,8 @@ model Application {
   /// PAID or WAIVED, copied from the FeeSettled event.
   feeStatus        String?           @map("fee_status")
   feeSettledAt     DateTime?         @map("fee_settled_at")
+  /// Roll number printed on the admit card and used to look up results: R + 9 digits from a sequence.
+  rollNumber       String            @unique @default(dbgenerated("('R'::text || lpad((nextval('roll_number_seq'::regclass))::text, 9, '0'::text))")) @map("roll_number")
   /// API = submitted by an applicant; GENERATED = bulk demo/scale data (bypasses payments).
   source           String            @default("API")
   createdAt        DateTime          @default(now()) @map("created_at")

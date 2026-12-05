@@ -4,6 +4,7 @@ import {
   now,
   writeOutbox,
   type ApplicationSubmittedV1,
+  type CandidatesRegisteredV1,
   type EventEnvelope,
   type FeeSettledV1,
 } from '@pariksha/shared';
@@ -94,6 +95,10 @@ export async function submitApplication(db: Db, input: ApplicationInput, idempot
         submittedAt: app.appliedAt.toISOString(),
       };
       await writeOutbox(tx, createEvent({ type: EVENT_TYPES.ApplicationSubmitted, version: 1, producer: 'allocation', payload }));
+      const registered: CandidatesRegisteredV1 = {
+        candidates: [{ applicantId: app.id, rollNumber: app.rollNumber, name: app.name, dateOfBirth: input.dateOfBirth }],
+      };
+      await writeOutbox(tx, createEvent({ type: EVENT_TYPES.CandidatesRegistered, version: 1, producer: 'allocation', payload: registered }));
       return app;
     });
     return { application, created: true };
@@ -135,5 +140,6 @@ export function publicView(app: Prisma.ApplicationGetPayload<object>) {
     status: app.status,
     feeStatus: app.feeStatus,
     feeSettledAt: app.feeSettledAt?.toISOString() ?? null,
+    rollNumber: app.rollNumber,
   };
 }

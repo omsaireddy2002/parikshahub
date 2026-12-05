@@ -1,5 +1,5 @@
 import type Redis from 'ioredis';
-import { Rng, logger, uuidFromRng } from '@pariksha/shared';
+import { EVENT_TYPES, Rng, createEvent, logger, uuidFromRng, writeOutboxMany, type CandidatesRegisteredV1 } from '@pariksha/shared';
 import type { Db } from '../db';
 import { DISTRICTS } from '../applications';
 import { PLACEHOLDER_PHOTO_COUNT, placeholderPhotoKey } from '../admit-cards/storage';
@@ -132,7 +132,7 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
             appliedAt,
           };
         });
-        await tx.$executeRaw`
+        const inserted = await tx.$queryRaw<{ id: string; roll_number: string; name: string; dob: string }[]>`
           INSERT INTO applications
             (id, idempotency_key, name, date_of_birth, photo_key, district_prefs, needs_ground_floor, needs_scribe,
              fee_waiver, applied_at, status, fee_status, fee_settled_at, source, updated_at)
@@ -143,7 +143,17 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
               ${rows.map((r) => r.dob)}::text[], ${rows.map((r) => r.photoKey)}::text[], ${rows.map((r) => r.prefs)}::text[], ${rows.map((r) => r.groundFloor)}::boolean[],
               ${rows.map((r) => r.scribe)}::boolean[], ${rows.map((r) => r.waiver)}::boolean[], ${rows.map((r) => r.appliedAt)}::timestamp[]
             ) AS t(id, k, nm, dob, ph, prefs, g, s, w, at)
-          ON CONFLICT (idempotency_key) DO NOTHING`;
+          ON CONFLICT (idempotency_key) DO NOTHING
+          RETURNING id::text, roll_number, name, to_char(date_of_birth, 'YYYY-MM-DD') AS dob`;
+        // Results needs names, dates of birth and roll numbers (it never reads this database).
+        const events = [];
+        for (let i = 0; i < inserted.length; i += 1000) {
+          const payload: CandidatesRegisteredV1 = {
+            candidates: inserted.slice(i, i + 1000).map((r) => ({ applicantId: r.id, rollNumber: r.roll_number, name: r.name, dateOfBirth: r.dob })),
+          };
+          events.push(createEvent({ type: EVENT_TYPES.CandidatesRegistered, version: 1, producer: 'allocation', payload }));
+        }
+        await writeOutboxMany(tx, events);
       }
     },
     { timeout: 20 * 60_000 },
