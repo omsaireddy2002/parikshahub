@@ -32,7 +32,9 @@ export default function (candidates) {
   const c = candidates[Math.floor(Math.random() * candidates.length)];
   const wrongDob = Math.random() < 0.1;
   const body = JSON.stringify({ rollNumber: c.rollNumber, dateOfBirth: wrongDob ? '1900-01-01' : c.dateOfBirth });
-  const headers = { 'content-type': 'application/json' };
+  // The load generator is one IP; it sends the internal token so the per-IP rate limit
+  // (which protects real users) does not cap the measurement.
+  const headers = { 'content-type': 'application/json', 'x-internal-token': __ENV.INTERNAL_TOKEN };
   if (SOURCE === 'db') headers['x-results-source'] = 'db';
   const res = http.post(`${BASE}/results/lookup`, body, { headers });
   // A 200 must carry a published result (not 'not published yet').
