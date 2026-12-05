@@ -1,0 +1,6 @@
+{
+  "name": "@pariksha/simulators",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Placeholder: payment gateway, SMS, WhatsApp, scanning hub and department simulators will live here."
+}
