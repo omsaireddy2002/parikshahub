@@ -78,10 +78,10 @@ export async function handleGatewayCallback(
     outcome = 'unknown_order';
   } else if (b.event === 'payment.captured' && typeof b.gatewayTxnId === 'string' && typeof b.amountPaise === 'number') {
     const input = { merchantOrderId: b.merchantOrderId, gatewayTxnId: b.gatewayTxnId, amountPaise: b.amountPaise, source: 'callback' as const };
-    outcome = await db.$transaction((tx) => applyCapture(tx, input));
+    outcome = await db.$transaction((tx) => applyCapture(tx, input), { maxWait: 10_000 });
   } else if (b.event === 'payment.failed') {
     const orderId = b.merchantOrderId;
-    outcome = (await db.$transaction((tx) => markOrderFailed(tx, orderId))) ? 'order_failed' : 'no_change';
+    outcome = (await db.$transaction((tx) => markOrderFailed(tx, orderId), { maxWait: 10_000 })) ? 'order_failed' : 'no_change';
   } else {
     outcome = 'ignored_malformed';
   }
