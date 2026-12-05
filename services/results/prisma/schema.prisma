@@ -1,0 +1,160 @@
+// Schema for the results service. This service, and only this service, connects
+// to results_db. It learns candidates and marks from events and object storage;
+// it never reads another service's database.
+
+generator client {
+  provider = "prisma-client-js"
+  // Each service generates its own client so the schemas never collide.
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Events written in the same transaction as a business change, waiting for
+/// the outbox relay to publish them (packages/shared/src/outbox.ts).
+model OutboxEvent {
+  id          BigInt    @id @default(autoincrement())
+  eventId     String    @unique @map("event_id") @db.Uuid
+  type        String
+  version     Int
+  traceId     String    @map("trace_id")
+  envelope    Json
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([publishedAt, id])
+  @@map("outbox")
+}
+
+/// Events this service has already handled, per consumer (packages/shared/src/consumer.ts).
+model ProcessedEvent {
+  consumer    String
+  eventId     String   @map("event_id") @db.Uuid
+  eventType   String   @map("event_type")
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@id([consumer, eventId])
+  @@map("processed_events")
+}
+
+/// Personal details needed for merit (date of birth) and display, from CandidatesRegistered.
+model Candidate {
+  applicantId  String   @id @map("applicant_id") @db.Uuid
+  rollNumber   String   @unique @map("roll_number")
+  name         String
+  dateOfBirth  DateTime @map("date_of_birth") @db.Date
+  registeredAt DateTime @map("registered_at")
+
+  @@map("candidates")
+}
+
+enum SnapshotStatus {
+  RECEIVED // announced by NormalisationCompleted, not imported yet
+  IMPORTED
+  FAILED
+}
+
+/// A normalisation version announced by scoring, and its import from object storage.
+model NormalisationSnapshot {
+  normalisationVersionId String         @id @map("normalisation_version_id") @db.Uuid
+  version                Int
+  keyVersionIds          Json           @map("key_version_ids")
+  bucket                 String
+  objectKey              String         @map("object_key")
+  sha256                 String
+  candidates             Int
+  status                 SnapshotStatus
+  error                  String?
+  receivedAt             DateTime       @map("received_at")
+  importedAt             DateTime?      @map("imported_at")
+
+  @@map("normalisation_snapshots")
+}
+
+/// One candidate's marks in one normalisation version (imported from the snapshot file).
+model SnapshotMark {
+  normalisationVersionId String @map("normalisation_version_id") @db.Uuid
+  applicantId            String @map("applicant_id") @db.Uuid
+  shift                  Int
+  rawQuarters            Int    @map("raw_quarters")
+  normalisedHundredths   Int    @map("normalised_hundredths")
+  wrong                  Int
+  sheetId                String @map("sheet_id")
+
+  @@id([normalisationVersionId, applicantId])
+  @@map("snapshot_marks")
+}
+
+/// The exam's result publication (there is one per exam; corrections are revisions).
+model Publication {
+  id          String   @id @default(uuid()) @db.Uuid
+  /// Always 'EXAM': the unique key that allows a single publication.
+  exam        String   @unique @default("EXAM")
+  announcedAt DateTime @map("announced_at")
+  createdAt   DateTime @map("created_at")
+
+  revisions ResultRevision[]
+
+  @@map("publications")
+}
+
+enum RevisionStatus {
+  BUILDING // rows and read model being prepared
+  BUILT // ready; goes live at live_from (the read model already knows)
+  LIVE // went live (recorded after live_from by the switch loop)
+  SUPERSEDED // a later revision went live
+  FAILED // could not be built (see error); never visible
+}
+
+/// One numbered revision of the published result. Revision 1 is the
+/// publication; every correction is a new revision with a reason. Rows of a
+/// revision are never changed after it is built.
+model ResultRevision {
+  id                     String         @id @default(uuid()) @db.Uuid
+  publicationId          String         @map("publication_id") @db.Uuid
+  publication            Publication    @relation(fields: [publicationId], references: [id])
+  revisionNo             Int            @map("revision_no")
+  normalisationVersionId String         @map("normalisation_version_id") @db.Uuid
+  reason                 String
+  /// The announced minute: nobody sees this revision before it (decided server-side).
+  liveFrom               DateTime       @map("live_from")
+  status                 RevisionStatus
+  /// Scoring's readiness answer at scheduling time (all keys FINAL, no review sheets, full coverage).
+  readiness              Json
+  rowCount               Int?           @map("row_count")
+  /// sha256 of the canonical rows, to prove later that nothing was changed.
+  rowsSha256             String?        @map("rows_sha256")
+  /// Archived copy of the rows in object storage (to rebuild the database from history).
+  archiveKey             String?        @map("archive_key")
+  error                  String?
+  createdAt              DateTime       @map("created_at")
+  builtAt                DateTime?      @map("built_at")
+  wentLiveAt             DateTime?      @map("went_live_at")
+  rows                   ResultRow[]
+
+  @@unique([publicationId, revisionNo])
+  @@map("result_revisions")
+}
+
+/// One candidate's line in one revision. Immutable: a trigger refuses UPDATE and DELETE.
+model ResultRow {
+  revisionId           String         @map("revision_id") @db.Uuid
+  revision             ResultRevision @relation(fields: [revisionId], references: [id])
+  applicantId          String         @map("applicant_id") @db.Uuid
+  rollNumber           String         @map("roll_number")
+  name                 String
+  dateOfBirth          DateTime       @map("date_of_birth") @db.Date
+  shift                Int
+  rawQuarters          Int            @map("raw_quarters")
+  normalisedHundredths Int            @map("normalised_hundredths")
+  wrong                Int
+  rank                 Int
+
+  @@id([revisionId, applicantId])
+  @@unique([revisionId, rollNumber])
+  @@unique([revisionId, rank])
+  @@map("result_rows")
+}
