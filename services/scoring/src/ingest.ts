@@ -1,5 +1,5 @@
 import { UnrecoverableError } from 'bullmq';
-import { enqueue, isWellFormedPng, logger, now } from '@pariksha/shared';
+import { EVENT_TYPES, createEvent, enqueue, isWellFormedPng, logger, now, writeOutbox, type AlertRaisedV1 } from '@pariksha/shared';
 import type { Db } from './db';
 import { keyEntries, latestKey } from './keys';
 import type { ScoringQueues } from './queues';
@@ -27,7 +27,20 @@ export async function ingestSheet(db: Db, deps: { storage: SheetStorage; queues:
 
   const image = await deps.storage.get(sheet.imageKey);
   if (!isWellFormedPng(image)) {
-    await db.sheet.updateMany({ where: { sheetId, status: 'RECEIVED' }, data: { status: 'CORRUPT', reviewReason: 'image is not a valid PNG', ingestedAt: now() } });
+    // Park the sheet and tell someone, in one transaction: the alert exists if and only if the sheet is parked.
+    await db.$transaction(async (tx) => {
+      const { count } = await tx.sheet.updateMany({ where: { sheetId, status: 'RECEIVED' }, data: { status: 'CORRUPT', reviewReason: 'image is not a valid PNG', ingestedAt: now() } });
+      if (count === 0) return;
+      const alert: AlertRaisedV1 = {
+        alertType: 'CORRUPT_SHEET',
+        severity: 'error',
+        audience: 'SCANNING_OPERATOR',
+        message: `Sheet ${sheetId} from ${sheet.firstHubId} (batch ${sheet.firstBatchId}) has a corrupt image: rescan and upload it again.`,
+        details: { sheetId, hubId: sheet.firstHubId, batchId: sheet.firstBatchId, imageKey: sheet.imageKey },
+        raisedAt: now().toISOString(),
+      };
+      await writeOutbox(tx, createEvent({ type: EVENT_TYPES.AlertRaised, version: 1, producer: 'scoring', payload: alert }));
+    });
     logger.error('corrupt answer sheet image: parked, needs a rescan', { sheetId, hubId: sheet.firstHubId, batchId: sheet.firstBatchId });
     // UnrecoverableError: no retries; the job goes to the dead-letter queue. Nothing else waits on it.
     throw new UnrecoverableError(`sheet ${sheetId}: corrupt image`);

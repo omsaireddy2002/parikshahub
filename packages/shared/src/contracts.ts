@@ -19,6 +19,7 @@ export const EVENT_TYPES = {
   NormalisationCompleted: 'NormalisationCompleted',
   CandidatesRegistered: 'CandidatesRegistered',
   ResultPublished: 'ResultPublished',
+  AlertRaised: 'AlertRaised',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -150,4 +151,28 @@ export interface ResultPublishedV1 {
   liveFrom: string;
   reason: string;
   candidates: number;
+  /**
+   * Every candidate's line of this revision (gzipped NDJSON, one MeritRow per
+   * line) in object storage, with its checksum: consumers that need the whole
+   * list (notifications, departments) read it from there, not from the event.
+   * Added fields (non-breaking, so still version 1).
+   */
+  archiveBucket: string;
+  archiveKey: string;
+  rowsSha256: string;
+}
+
+/**
+ * any service -> notifications. Something a person must look at (Scenario 16:
+ * "someone is told"). Recorded and shown to the relevant role; also logged at
+ * error level with the trace id by the service that raised it.
+ */
+export interface AlertRaisedV1 {
+  alertType: 'CORRUPT_SHEET' | 'DEPARTMENT_DELIVERY_FAILED' | string;
+  severity: 'error' | 'warning';
+  /** Which role should see it (e.g. SCANNING_OPERATOR). */
+  audience: string;
+  message: string;
+  details: Record<string, unknown>;
+  raisedAt: string;
 }

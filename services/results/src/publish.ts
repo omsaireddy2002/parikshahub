@@ -196,6 +196,9 @@ export async function recordDueRevisions(db: Db): Promise<number> {
         liveFrom: rev.liveFrom.toISOString(),
         reason: rev.reason,
         candidates: rev.rowCount ?? 0,
+        archiveBucket: 'results-archive',
+        archiveKey: rev.archiveKey ?? '',
+        rowsSha256: rev.rowsSha256 ?? '',
       };
       await writeOutbox(tx, createEvent({ type: EVENT_TYPES.ResultPublished, version: 1, producer: 'results', payload }));
       logger.info('result revision live', { revisionNo: rev.revisionNo, liveFrom: rev.liveFrom });

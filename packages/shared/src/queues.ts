@@ -72,6 +72,11 @@ export interface WorkerOptions {
   lockDuration?: number;
   /** How many times a job may stall (worker died mid-job) before it is failed. */
   maxStalledCount?: number;
+  /**
+   * Global rate limit for the whole queue: at most `max` jobs start per
+   * `duration` ms across ALL workers of this queue (kept in Redis by BullMQ).
+   */
+  limiter?: { max: number; duration: number };
 }
 
 /**
@@ -95,6 +100,7 @@ export function createWorker<T extends object>(
       concurrency: options.concurrency ?? 1,
       ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
       ...(options.maxStalledCount !== undefined ? { maxStalledCount: options.maxStalledCount } : {}),
+      ...(options.limiter ? { limiter: options.limiter } : {}),
     },
   );
 
