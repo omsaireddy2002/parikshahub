@@ -35,6 +35,24 @@ export async function writeOutbox(tx: SqlClient, event: EventEnvelope): Promise<
   );
 }
 
+/**
+ * Write many events in one statement (one parameter per column via unnest).
+ * Same transaction rules as writeOutbox; used where a single transaction
+ * announces hundreds of things at once.
+ */
+export async function writeOutboxMany(tx: SqlClient, events: EventEnvelope[]): Promise<void> {
+  if (events.length === 0) return;
+  await tx.$executeRawUnsafe(
+    `INSERT INTO outbox (event_id, type, version, trace_id, envelope)
+     SELECT * FROM unnest($1::uuid[], $2::text[], $3::int[], $4::text[], $5::jsonb[])`,
+    events.map((e) => e.eventId),
+    events.map((e) => e.type),
+    events.map((e) => e.version),
+    events.map((e) => e.traceId),
+    events.map((e) => JSON.stringify(e)),
+  );
+}
+
 interface OutboxRow {
   event_id: string;
   envelope: EventEnvelope;

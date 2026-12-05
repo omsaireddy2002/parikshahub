@@ -11,6 +11,8 @@ export const EVENT_TYPES = {
   ApplicationSubmitted: 'ApplicationSubmitted',
   FeeSettled: 'FeeSettled',
   AllocationCompleted: 'AllocationCompleted',
+  AdmitCardIssued: 'AdmitCardIssued',
+  AdmitCardWithdrawn: 'AdmitCardWithdrawn',
 } as const;
 
 /** allocation -> payments. An application was submitted and needs a fee record. */
@@ -44,4 +46,29 @@ export interface AllocationCompletedV1 {
   outsidePreferenceCount: number;
   accessibilityCount: number;
   completedAt: string; // ISO
+}
+
+/**
+ * allocation -> (notifications: to come). A candidate's admit card PDF is
+ * ready. previousVersion is set when this card replaces an earlier one (photo
+ * change, moved seat): the earlier version is now invalid everywhere.
+ */
+export interface AdmitCardIssuedV1 {
+  cardId: string;
+  applicantId: string;
+  version: number;
+  previousVersion: number | null;
+  runId: string;
+  centreId: string;
+  shift: number;
+  issuedAt: string; // ISO
+}
+
+/** allocation -> (notifications). A candidate no longer has a seat, so their card is withdrawn. */
+export interface AdmitCardWithdrawnV1 {
+  cardId: string;
+  applicantId: string;
+  version: number;
+  reason: string;
+  withdrawnAt: string; // ISO
 }

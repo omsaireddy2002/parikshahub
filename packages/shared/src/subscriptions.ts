@@ -18,7 +18,9 @@ export const SUBSCRIPTIONS: Record<string, ServiceName[]> = {
   'system.ping': ['payments', 'allocation', 'scoring'],
   ApplicationSubmitted: ['payments'], // payments creates the fee record
   FeeSettled: ['allocation'], // allocation marks the application eligible
-  AllocationCompleted: [], // admit cards will subscribe (to come)
+  AllocationCompleted: ['allocation'], // allocation's own worker creates the admit cards for the new run
+  AdmitCardIssued: [], // notifications will subscribe (to come)
+  AdmitCardWithdrawn: [], // notifications will subscribe (to come)
 };
 
 export function subscriberQueues(eventType: string, subscriptions = SUBSCRIPTIONS): string[] {

@@ -120,6 +120,8 @@ export function createWorker<T extends object>(
   });
 
   worker.on('error', (err) => logger.error('worker error', { queue: queueName, err }));
+  // A job whose worker died (lock expired) is put back on the queue for another worker.
+  worker.on('stalled', (jobId) => logger.warn('stalled job re-queued (its worker died or froze)', { queue: queueName, jobId }));
   worker.on('closed', () => void dlq.close());
 
   return worker;

@@ -29,7 +29,8 @@ export async function handleEventOnce<Tx extends SqlClient>(
   db: TransactionalClient<Tx>,
   consumer: string,
   event: EventEnvelope,
-  handler: (tx: Tx) => Promise<void>,
+  handler: (tx: Tx) => Promise<unknown>,
+  options: { timeoutMs?: number } = {},
 ): Promise<'processed' | 'duplicate'> {
   return db.$transaction(async (tx) => {
     const inserted = await tx.$executeRawUnsafe(
@@ -43,10 +44,17 @@ export async function handleEventOnce<Tx extends SqlClient>(
     if (inserted === 0) return 'duplicate' as const;
     await handler(tx);
     return 'processed' as const;
-  });
+  }, { timeout: options.timeoutMs ?? 5000, maxWait: 10_000 });
 }
 
-export type EventHandler<Tx extends SqlClient> = (event: EventEnvelope, tx: Tx) => Promise<void>;
+/**
+ * A handler does its database work with `tx`. It may return a function to run
+ * AFTER the transaction has committed (e.g. putting jobs on a queue for rows
+ * it just created). If the process dies before that function runs, the work
+ * it would have done must be recoverable some other way (e.g. a sweeper):
+ * after-commit steps are a fast path, not a guarantee.
+ */
+export type EventHandler<Tx extends SqlClient> = (event: EventEnvelope, tx: Tx) => Promise<void | (() => Promise<void>)>;
 
 /**
  * Start a worker on a service's event inbox ("<service>.events") that routes
@@ -61,6 +69,8 @@ export function startEventConsumer<Tx extends SqlClient>(opts: {
   connection: Redis;
   handlers: Record<string, EventHandler<Tx>>;
   workerOptions?: WorkerOptions;
+  /** Longest a handler's transaction may run (default 5 s; bulk handlers need more). */
+  transactionTimeoutMs?: number;
 }): Worker {
   const queueName = eventQueueName(opts.service);
   return createWorker<EventEnvelope>(
@@ -73,8 +83,13 @@ export function startEventConsumer<Tx extends SqlClient>(opts: {
         logger.warn('no handler for event type; ignoring', { type: event.type, version: event.version, eventId: event.eventId });
         return;
       }
-      const outcome = await handleEventOnce(opts.db, `${opts.service}:${event.type}`, event, (tx) => handler(event, tx));
+      // Captured inside the transaction, run only after it has committed.
+      const after: { fn?: () => Promise<void> } = {};
+      const outcome = await handleEventOnce(opts.db, `${opts.service}:${event.type}`, event, async (tx) => {
+        after.fn = (await handler(event, tx)) ?? undefined;
+      }, { timeoutMs: opts.transactionTimeoutMs });
       logger.info('event consumed', { type: event.type, version: event.version, eventId: event.eventId, outcome });
+      if (outcome === 'processed' && after.fn) await after.fn();
     },
     opts.workerOptions,
   );
