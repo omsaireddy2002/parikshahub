@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Public, admin, internal and simulator endpoints.
 
@@ -15,8 +15,12 @@ servers:
     description: payments
   - url: http://localhost:3002
     description: allocation
+  - url: http://localhost:3003
+    description: scoring
   - url: http://localhost:4001
     description: payment gateway simulator
+  - url: http://localhost:4002
+    description: scanning hub simulator
 tags:
   - name: Applications
     description: allocation service
@@ -24,6 +28,10 @@ tags:
     description: allocation service (centres, seat allocation runs)
   - name: Admit cards
     description: allocation service (admit cards, QR verification)
+  - name: Scanning
+    description: scoring service (hub uploads, review)
+  - name: Answer keys
+    description: scoring service (keys, re-scoring processes, normalisation, candidate explanations)
   - name: Fees
     description: payments service
   - name: Gateway callbacks
@@ -33,6 +41,8 @@ tags:
   - name: Operations
   - name: Dev only
     description: Mounted only when ENABLE_DEV_ROUTES=true.
+  - name: Scanning hub simulator
+    description: Stand-in for a district scanning hub (port 4002)
   - name: Gateway simulator
     description: Stand-in for the real payment gateway (port 4001)
 paths:
@@ -253,6 +263,304 @@ paths:
         - { name: x-internal-token, in: header, required: true, schema: { type: string } }
       responses:
         '200': { description: 'Rebuilt: { candidates, ms }' }
+  /scan/batches:
+    post:
+      tags: [Scanning]
+      summary: Create a hub upload batch with its manifest (idempotent)
+      description: |
+        Same (hubId, batchId) with the same manifest again returns 200 and changes nothing.
+        The same batch id with a different manifest is refused (409).
+      servers: [{ url: http://localhost:3003 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hubId, batchId, sheets]
+              properties:
+                hubId: { type: string }
+                batchId: { type: string }
+                sheets:
+                  type: array
+                  maxItems: 20000
+                  items:
+                    type: object
+                    required: [sheetId, contentHash]
+                    properties:
+                      sheetId: { type: string, description: The barcode printed on the sheet }
+                      contentHash: { type: string, description: sha256 hex of the image bytes }
+      responses:
+        '201': { description: Created }
+        '200': { description: Already existed with the same manifest }
+        '400': { description: Invalid manifest }
+        '409': { description: Batch id exists with a different manifest }
+  /scan/batches/{hubId}/{batchId}:
+    get:
+      tags: [Scanning]
+      summary: Batch status, including the sheets still missing (how a broken upload resumes)
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: hubId, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  received: { type: integer }
+                  missing: { type: array, items: { type: string } }
+                  conflicts: { type: array, items: { type: string }, description: Received with content different from the stored sheet; flagged for review }
+        '404': { description: No such batch }
+  /scan/batches/{hubId}/{batchId}/sheets/{sheetId}:
+    put:
+      tags: [Scanning]
+      summary: Upload one sheet (image + the scanner's machine read)
+      description: |
+        The image must hash to the manifest's contentHash. A sheet id is stored once: the same
+        content again is a no-op (200 duplicate); different content is flagged for review (409)
+        and never replaces the stored sheet.
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: hubId, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: sheetId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [imageBase64, omr]
+              properties:
+                imageBase64: { type: string, description: PNG bytes, base64 }
+                omr:
+                  type: object
+                  properties:
+                    applicantId: { type: string, format: uuid }
+                    responses: { type: string, minLength: 150, maxLength: 150, description: 'A-D per question, "-" for blank' }
+                    readable: { type: boolean }
+      responses:
+        '201': { description: 'result: stored (ingestion queued)' }
+        '200': { description: 'result: duplicate (already stored with this content)' }
+        '404': { description: Not in this batch's manifest }
+        '409': { description: 'result: conflict_flagged_for_review' }
+        '422': { description: Image does not match the manifest hash (damaged in transit; upload again) }
+  /keys:
+    post:
+      tags: [Answer keys]
+      summary: Publish the next answer key version for a shift (x-internal-token until role logins exist)
+      description: Adds a version (never edits one) and emits KeyRevised, which starts a re-scoring process.
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, status, reason, answers]
+              properties:
+                shift: { type: integer, enum: [1, 2, 3] }
+                status: { type: string, enum: [PROVISIONAL, FINAL] }
+                reason: { type: string }
+                answers:
+                  type: array
+                  minItems: 150
+                  maxItems: 150
+                  items:
+                    oneOf:
+                      - type: object
+                        properties: { q: { type: integer }, accepted: { type: array, items: { type: string, enum: [A, B, C, D] } } }
+                      - type: object
+                        properties: { q: { type: integer }, dropped: { type: boolean, enum: [true] } }
+      responses:
+        '201': { description: '{ keyVersionId, shift, version, status }' }
+        '400': { description: Invalid key, or the final key is already published }
+  /keys/{shift}:
+    get:
+      tags: [Answer keys]
+      summary: Every published version of a shift's key
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: shift, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: List of versions with their answers }
+  /processes:
+    get:
+      tags: [Answer keys]
+      summary: The 20 most recent re-scoring processes
+      servers: [{ url: http://localhost:3003 }]
+      responses:
+        '200': { description: OK }
+  /processes/{id}:
+    get:
+      tags: [Answer keys]
+      summary: A re-scoring process with live progress (scorable vs scored)
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RescoreProcess' } } } }
+        '404': { description: Not found }
+  /processes/by-key/{keyVersionId}:
+    get:
+      tags: [Answer keys]
+      summary: The process started by a key version
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: keyVersionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RescoreProcess' } } } }
+        '404': { description: Not started yet }
+  /normalisation/latest:
+    get:
+      tags: [Answer keys]
+      summary: The latest normalisation version (key versions used, shift and overall mean/SD)
+      servers: [{ url: http://localhost:3003 }]
+      responses:
+        '200': { description: OK }
+        '404': { description: None yet }
+  /candidates/{applicantId}/marks-changes:
+    get:
+      tags: [Answer keys]
+      summary: Why did my marks change? (old vs new key, each changed question, raw and normalised)
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Explanation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sheetId: { type: string }
+                  imageKey: { type: string }
+                  keyVersions: { type: object, description: '{ old: { keyVersionId, version, status } | null, new: {...} }' }
+                  raw: { type: object, description: '{ old, new, change } in marks' }
+                  normalised: { type: object, description: '{ old: { normalisationVersionId, version, mark } | null, new: {...} }' }
+                  questionsChanged:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        question: { type: integer }
+                        oldAccepted: { description: 'list of options, or "DROPPED"' }
+                        newAccepted: { description: 'list of options, or "DROPPED"' }
+                        candidateMarked: { type: string, description: 'A-D or BLANK' }
+                        oldMarks: { type: number }
+                        newMarks: { type: number }
+                        change: { type: number }
+        '404': { description: No scored sheet for this candidate }
+  /review/sheets:
+    get:
+      tags: [Scanning]
+      summary: Sheets waiting for a person (REVIEW, CORRUPT) and flagged conflicts
+      servers: [{ url: http://localhost:3003 }]
+      responses:
+        '200': { description: OK }
+  /internal/roster:
+    get:
+      tags: [Internal]
+      summary: Page through scoring's current roster (used by the scanning hub simulator)
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: after, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, default: 5000, maximum: 10000 } }
+      responses:
+        '200': { description: '{ runId, size, entries: [{ applicantId, centreId, shift }], next }' }
+        '404': { description: No complete roster yet }
+  /internal/scan/summary:
+    get:
+      tags: [Internal]
+      summary: Sheets by status, conflicts, batches, scores per key version
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      responses:
+        '200': { description: OK }
+  /internal/normalisation/{id}/marks:
+    get:
+      tags: [Internal]
+      summary: Raw quarters and stored normalised marks of a version (for independent recomputation)
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '{ marks: [{ applicantId, shift, rawQuarters, normalisedHundredths }] }' }
+  /dev/scoring/reset:
+    post:
+      tags: [Dev only]
+      summary: Forget all sheets, scores, keys, processes and normalisations (keeps the roster)
+      servers: [{ url: http://localhost:3003 }]
+      responses:
+        '200': { description: OK }
+  /dev/scoring/faults:
+    post:
+      tags: [Dev only]
+      summary: 'Fault switch: hold every re-scoring chunk open for chunkDelayMs (so a worker can be killed mid-chunk)'
+      servers: [{ url: http://localhost:3003 }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { chunkDelayMs: { type: integer, maximum: 60000 } } }
+      responses:
+        '200': { description: OK }
+  /admin/batches:
+    post:
+      tags: [Scanning hub simulator]
+      summary: Define a batch from the roster (offset/limit), with unreadable, corrupt and altered sheets
+      servers: [{ url: http://localhost:4002 }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hubId, batchId]
+              properties:
+                hubId: { type: string }
+                batchId: { type: string }
+                seed: { type: integer }
+                offset: { type: integer }
+                limit: { type: integer }
+                unreadableRate: { type: number, default: 0.01 }
+                corrupt: { type: integer, description: How many sheets (from the start) get a truncated image }
+                alteredSheetIds: { type: array, items: { type: string } }
+                alterAll: { type: boolean, description: Send every sheet with different content (same barcodes) }
+      responses:
+        '201': { description: Defined }
+  /admin/batches/{hubId}/{batchId}/upload:
+    post:
+      tags: [Scanning hub simulator]
+      summary: Send the manifest, ask what is missing, upload it ({ stopAfter } breaks the upload midway)
+      servers: [{ url: http://localhost:4002 }]
+      parameters:
+        - { name: hubId, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { stopAfter: { type: integer }, concurrency: { type: integer, default: 16 } } }
+      responses:
+        '200': { description: '{ manifest, missingBefore, attempted, stoppedEarly, results, ms, sheetsPerSecond }' }
+  /admin/answer-key/{shift}:
+    get:
+      tags: [Scanning hub simulator]
+      summary: The true answer key of a shift (what the scenario runner publishes)
+      servers: [{ url: http://localhost:4002 }]
+      parameters:
+        - { name: shift, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: 150 entries }
   /allocation/runs:
     post:
       tags: [Allocation]
@@ -374,8 +682,8 @@ paths:
   /internal/invariants:
     get:
       tags: [Internal]
-      summary: 'Invariant checks (payments: 1; allocation: 2, 3 and 8). Allocation accepts ?checkObjects=true to HEAD every generated PDF'
-      servers: [{ url: http://localhost:3001, description: payments }, { url: http://localhost:3002, description: allocation }]
+      summary: 'Invariant checks (payments: 1; allocation: 2, 3, 8; scoring: 4, 5). ?checkObjects=true also HEADs every PDF / sheet image'
+      servers: [{ url: http://localhost:3001, description: payments }, { url: http://localhost:3002, description: allocation }, { url: http://localhost:3003, description: scoring }]
       parameters:
         - { name: x-internal-token, in: header, required: true, schema: { type: string } }
       responses:
@@ -616,6 +924,19 @@ components:
       description: Optional. Reused if sent, otherwise generated; always echoed in the response.
       schema: { type: string }
   schemas:
+    RescoreProcess:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        keyVersionId: { type: string, format: uuid }
+        shift: { type: integer }
+        status: { type: string, enum: [RESCORING, NORMALISING, DONE, SUPERSEDED, FAILED] }
+        chunkCount: { type: integer }
+        expectedAtStart: { type: integer }
+        failedStep: { type: string, nullable: true }
+        failureReason: { type: string, nullable: true }
+        normalisationVersionId: { type: string, format: uuid, nullable: true }
+        progress: { type: object, properties: { expected: { type: integer }, scored: { type: integer } } }
     BatchProgress:
       type: object
       properties:

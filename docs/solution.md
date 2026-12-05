@@ -36,6 +36,20 @@
   everywhere, including its printed QR code; a forged QR is rejected; nothing beyond what is printed
   on the card is revealed.
 
+### Scanning and scoring (Scanning agency, Subject experts, invariants 4-6, scenarios 7, 10, 11)
+
+- R17. Every scanned sheet is stored exactly once however often, however partially, and from however
+  many hubs it is uploaded; an interrupted upload resumes without re-sending what arrived.
+- R18. A barcode seen again with different content is never silently accepted or dropped: both copies
+  are kept and a person decides.
+- R19. Sheets the machine cannot read, or whose image is broken, are never lost and never scored
+  automatically; they wait for a person, and a broken image does not hold up anything else.
+- R20. Marks are exact (+1, -0.25, 0, dropped = +1 for all, any of several correct answers) and each
+  mark records the sheet, image and key version it came from.
+- R21. A revised key re-scores every sheet of the shift, recomputes normalisation, keeps the old
+  marks as history, and lets each candidate see exactly why their marks changed.
+- R22. A crash during re-scoring neither double-counts nor skips a sheet, and the process completes.
+
 ## 2. Conflicts and open questions, and what we decided
 
 | Question | Decision |
@@ -56,6 +70,13 @@
 | What does /verify reveal? | Only what is printed on the card: name, centre, district, shift. Not the photo, date of birth or application details. |
 | Photo change while the card is still PENDING in a bulk run | Same as after generation: the pending card is superseded and version + 1 goes on the urgent queue; the bulk job skips the superseded card. |
 | A candidate's photo is missing from storage | New applications must reference a photo that already exists (checked at submit). If a photo is missing at render time the card is not generated (no card without a photo); it stays PENDING with last_error, counts as `failed` in progress, and the sweeper retries. |
+| When must scoring wait for sheets in human review? (Scenario 8) | Scoring and re-scoring never wait: REVIEW sheets are simply not scorable yet. Normalisation runs over every scorable sheet once each shift is fully scored against its latest key, and records how many sheets were still in review (`review_pending`). **Publishing results** (later) must wait until `review_pending = 0` and every key is FINAL, because one unscored candidate changes shift means and SDs. So: provisional normalisation is fine to preview, final publication is blocked. |
+| A sheet for a candidate not on the roster | REVIEW ("candidate not on the roster"), never scored automatically. It may be a wrong barcode, a candidate moved by a late re-allocation, or fraud. |
+| Same barcode, different content | Keep the first stored sheet, store the second image too, record a conflict for a person; batch status shows it as a conflict. Never replace silently. |
+| Bytes that do not match the manifest hash | Rejected (422) without storing anything: the file was damaged in transit and the hub uploads it again. Different from a *corrupt scan* (the hub's own file is broken, hash matches): that one is stored, marked CORRUPT, and someone is told. |
+| SD for normalisation: population or sample? Rounding? | Population SD (divide by n): the candidates scored are the whole population, not a sample of it. Rounding to 2 decimals half away from zero. Both asked of the board; easy to change because normalisation is versioned. |
+| What if a shift's SD is 0? | Its candidates get the overall mean (the formula would divide by zero). Practically impossible with 150 questions, but defined. |
+| How does a candidate with several correct answers to one question score? | Marking any one accepted option is correct (+1). Marking two options is not possible in our data (one character per question); a real OMR would report it as invalid and the sheet would go to review. |
 | Accessibility that cannot be met anywhere | The whole run fails with a report listing who could not be placed and why. An operator must add capacity (e.g. ground-floor seats) and re-run. |
 
 ## 3. Architecture diagram
@@ -72,7 +93,12 @@ To come.
 
 Workers: `payments-worker` (ApplicationSubmitted consumer, reconciliation, refunds),
 `allocation-worker` (FeeSettled and AllocationCompleted consumers, allocation runs), `admit-card-worker`
-(renders PDFs; 2 copies by default). Each is a separate process from the same image.
+(renders PDFs; 2 copies by default), `scoring-worker` (roster, ingestion, re-scoring, normalisation;
+2 copies by default). Each is a separate process from the same image.
+
+Scoring owns sheets, keys, scores and normalisation: they change together (a revised key re-scores
+sheets and recomputes normalisation) and have their own consistency rules. It learns the roster from
+allocation's SeatsAssigned events, never from allocation's database.
 
 Admit cards live in the allocation service: a card is the printed form of a seat, and it needs the
 applicant's name and photo key (applications) and the seat (allocation), both owned there. Rendering
@@ -171,6 +197,39 @@ check makes replaced cards invalid immediately. *Alternative:* a fully self-cont
 only, never to read or change system state. Mounting the socket gives those containers root-equivalent
 access to the host's Docker, which is acceptable for local test tooling and must never be done in production.
 
+**DR15. Scoring's roster comes from batched SeatsAssigned events.** Allocation writes the run's
+seats as ~1,000-seat events in the same transaction that activates the run. Scoring keeps each run's
+roster separately and treats the latest complete run as current. *Alternatives:* calling allocation's
+API at ingestion time (couples scoring's availability to allocation's, during the nightly upload
+peak); a roster file in object storage referenced by one event (cheaper at 9 lakh, but two systems to
+keep consistent). Events were the simplest that satisfies "no service reads another's database".
+
+**DR16. Sheets: barcode is the identity, content hash decides duplicate vs conflict.** Unique sheet id;
+`INSERT ... ON CONFLICT DO NOTHING`; the stored hash decides: same = duplicate, different = conflict
+row for a person. Manifests make batches idempotent and resumable ("which are missing?"). Images are
+content-addressed in MinIO, so re-uploads overwrite identical bytes.
+
+**DR17. Re-scoring is a process manager over events, with completion by counts.** Each key version
+starts a process (RESCORING -> NORMALISING -> DONE / FAILED / SUPERSEDED). The steps are handed over by
+events written in the same transaction as each state change (KeyRevised, ShiftRescored,
+NormalisationCompleted); bulk work runs as jobs. Chunks are fixed ranges of 1,024 hash buckets (64
+chunks), so a sheet that arrives late still falls into a chunk deterministically, and a sweeper
+scores stragglers. "Done" is decided by counting scorable sheets against scores for the key, never by
+timers. Each chunk is one transaction with `ON CONFLICT (sheet, key) DO NOTHING`: a crash rolls it
+back, a retry or duplicate writes nothing twice.
+
+**DR18. Integer quarter-marks; normalisation in floating point, rounded once.** Marks are stored as
+quarters (+4/-1/0), so they are exact. Normalisation needs a square root, so it uses doubles, summed
+in a fixed order (by shift, then applicant id) so it is reproducible, rounded once to hundredths half
+away from zero with a 1e-9 tolerance (so 1.005 rounds to 1.01 although binary stores 1.00499...), and
+stored as integer hundredths. An independent implementation in the scenario runner reproduces every
+stored value exactly.
+
+**DR19. Normalisation is serialised and re-checked under its lock.** Two workers could otherwise both
+see a process waiting and write two identical versions (this happened; found by the Scenario 10 run,
+fixed by re-reading the process state after taking the advisory lock, and covered by a test with two
+racing normalisation jobs).
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
@@ -181,7 +240,14 @@ access to the host's Docker, which is acceptable for local test tooling and must
 | 4 | Admit cards for 9 lakh, worker killed halfway, no gaps or duplicates | Passes (20,000 and 3,000; 9 lakh extrapolated, see operations) | `services/allocation/test/admit-cards.test.ts`, `scenarios/test/admit-card-scenarios.test.ts` | `run 4` |
 | 5 | Photo change regenerates one card ahead of the bulk run | Passes | same | `run 5` |
 | 6 | Thousands of status requests during generation | Passes | same | `run 6` |
-| 7-18 | | Not started | | |
+| 7 | Hub upload breaks and resumes; same batch uploaded twice (also concurrently) | Passes (3,000 and 20,000) | `services/scoring/test/scan.test.ts`, `scenarios/test/scoring-scenarios.test.ts` | `run 7` |
+| 8 | Unreadable sheets to human review | Partly: they go to REVIEW and a review queue and are never scored or lost; no review screen or resolution flow yet | `scan.test.ts` | (part of 7) |
+| 9 | Objections paid and refunded | Not started | | |
+| 10 | Revised key: re-score, re-normalise, explain | Passes | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
+| 11 | Scoring worker crashes mid-re-score | Passes (real container kill) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
+| 12-18 | | Not started (16, corrupt image, is handled for sheets: DLQ + error log, not blocking) | | |
+
+`docker compose run --rm scenarios run all` runs 1, 2, 4, 5, 6, 7, 10 and 11 in turn and prints a summary.
 
 ## 7. Known bugs and limitations
 
@@ -205,6 +271,13 @@ access to the host's Docker, which is acceptable for local test tooling and must
   as `failed`; re-driving them is a manual step today.
 - Batch progress rate is computed from first to last generated card, so it understates speed right
   after a worker restart and assumes the test clock is not moved during generation.
+- Scoring trusts the hub's machine read (the "OMR" result) uploaded with each image; nothing reads
+  the bubbles from the image itself. The image is checked for integrity and kept for audit and review.
+- A sheet's candidate is taken from the machine read; a sheet whose candidate later moves shift in a
+  new allocation run keeps the shift it was ingested with.
+- Sheets uploaded after a normalisation do not trigger a new one on their own; the next key
+  publication (or a manual trigger, not built yet) does.
+- Answer keys are published with the internal token; there are no subject-expert logins yet.
 - Every allocation run stores a full copy of the seats (9 lakh rows per run); old runs are not
   pruned yet.
 - Invariant 3 ("every eligible candidate holds a seat") is checked against the active run's own

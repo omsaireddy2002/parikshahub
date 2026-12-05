@@ -139,6 +139,74 @@ earlier version is already SUPERSEDED and its QR code answers INVALID. Exactly o
 { "cardId": "…", "applicantId": "…", "version": 1, "reason": "no seat in allocation run 5b0e…", "withdrawnAt": "…" }
 ```
 
+### SeatsAssigned v1
+
+| | |
+|---|---|
+| Producer | allocation, in the same transaction that makes a run ACTIVE (alongside AllocationCompleted) |
+| Consumers | scoring: keeps its own roster (who sits which shift) |
+| Queue | `scoring.events` |
+
+```json
+{
+  "runId": "5b0e…-uuid",
+  "runCompletedAt": "2026-12-05T11:00:00.000Z",
+  "batchNo": 0,
+  "batchCount": 900,
+  "assignments": [["8d1c…-uuid", "C117", 2, 345], ["…", "C042", 1, 12]]
+}
+```
+
+About 1,000 seats per event (9 lakh seats = 900 events of about 70 KB), as compact tuples
+`[applicantId, centreId, shift, seatNumber]`, so no single message is huge. Scoring stores each run's
+roster separately; a run's roster is complete when all `batchCount` batches arrived (a batch applied
+twice is skipped by `(run_id, batch_no)`); the current roster is the latest complete run by
+`runCompletedAt`, so batches of two runs arriving interleaved cannot mix.
+
+*Why events and not an API call or a shared table:* scoring needs the roster before sheets arrive and
+must keep working when allocation is down; the brief forbids reading another service's database;
+events give a versioned, replayable copy. Cost: 900 messages per run; a pointer to a roster file in
+object storage would be cheaper at larger scale.
+
+### KeyRevised v1
+
+| | |
+|---|---|
+| Producer | scoring, in the same transaction that inserts the new answer key version |
+| Consumers | scoring (process manager): starts a re-scoring process (RESCORING) and queues its chunks |
+| Queue | `scoring.events` |
+
+```json
+{ "keyVersionId": "…", "shift": 1, "version": 2, "status": "PROVISIONAL", "previousKeyVersionId": "…", "reason": "revised after objections", "publishedAt": "…" }
+```
+
+Every published version, including the first, starts a process. A newer version for the same shift
+supersedes an unfinished older process.
+
+### ShiftRescored v1
+
+| | |
+|---|---|
+| Producer | scoring, in the transaction that moves a process RESCORING -> NORMALISING (when the counts match) |
+| Consumers | scoring (process manager): queues the normalisation step |
+| Queue | `scoring.events` |
+
+```json
+{ "processId": "…", "keyVersionId": "…", "shift": 1, "sheetsScored": 99812 }
+```
+
+### NormalisationCompleted v1
+
+| | |
+|---|---|
+| Producer | scoring, in the transaction that stores a normalisation version and marks its processes DONE |
+| Consumers | none yet (results will subscribe) |
+| Queue | none yet |
+
+```json
+{ "normalisationVersionId": "…", "version": 3, "keyVersionIds": { "1": "…", "2": "…", "3": "…" }, "candidates": 298500, "completedAt": "…" }
+```
+
 ### system.ping v1
 
 Smoke test of the event path (`POST /dev/ping`, dev only). Producer: any service. Consumers: all.
@@ -156,6 +224,11 @@ Payload: `{}`.
 | `admit-cards.bulk` | allocation-worker (after AllocationCompleted), sweeper | admit-card-worker | `chunk` `{ batchId, chunkNo }`, jobId `{batchId}-{chunkNo}`, 200 cards per chunk | `CARD_WORKER_CONCURRENCY` (2) per process, 4 cards in parallel per job |
 | `admit-cards.urgent` | allocation API (photo change), sweeper | admit-card-worker | `card` `{ cardId }`, jobId `card-{cardId}` | 1 reserved slot per process |
 | `admit-cards.maintenance` | BullMQ job scheduler | admit-card-worker | `sweep` every 30s: re-enqueue chunks/cards still PENDING after a minute | 1 |
+| `scoring.ingest` | scoring API (each newly stored sheet), sweeper | scoring-worker | `ingest` `{ sheetId }`, jobId `ingest-{sheetId}` | 8 per process |
+| `scoring.rescore` | KeyRevised consumer, sweeper | scoring-worker | `rescore` `{ processId, chunkNo }`, jobId `rescore-{processId}-{chunkNo}` (64 chunks over 1,024 fixed hash buckets); sweep jobs `rescore-{processId}-sweep-{minute}` | 2 per process |
+| `scoring.normalise` | ShiftRescored consumer, sweeper | scoring-worker | `normalise` `{ processId }`, jobId `normalise-{processId}` | 1 (plus a DB advisory lock) |
+| `scoring.review` | ingestion | (a review screen, Scenario 8: to come) | `review` `{ sheetId, reason }`, jobId `review-{sheetId}` | - |
+| `scoring.maintenance` | BullMQ job scheduler | scoring-worker | `sweep` every 30s: re-enqueue sheets stuck in RECEIVED; sweep open processes | 1 |
 
 Every queue has the same defaults (`packages/shared/src/queues.ts`):
 
@@ -185,10 +258,18 @@ waits until some worker slot finishes its current bulk chunk (up to a whole chun
 urgent consumer in every worker process is idle almost always, so the card starts at once.
 Cost: one extra Redis connection per worker process.
 
+Scoring specifics: an ingestion job for a **corrupt image** marks the sheet CORRUPT and fails with
+`UnrecoverableError`: no retries, straight to `scoring.ingest.dlq`, an error is logged, and nothing
+queued behind it waits. A **re-scoring chunk** is one transaction (`ON CONFLICT (sheet, key) DO
+NOTHING`): a killed worker's chunk rolls back and is re-run by another worker after its 30s lock
+expires; a chunk that exhausts its retries marks the process FAILED (step RESCORING, reason).
+A normalisation that exhausts its retries marks it FAILED (step NORMALISING).
+
 ## Dead-letter queues
 
 `payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`, `allocation.runs.dlq`,
-`admit-cards.bulk.dlq`, `admit-cards.urgent.dlq`, `admit-cards.maintenance.dlq`.
+`admit-cards.bulk.dlq`, `admit-cards.urgent.dlq`, `admit-cards.maintenance.dlq`, `scoring.ingest.dlq`,
+`scoring.rescore.dlq`, `scoring.normalise.dlq`, `scoring.maintenance.dlq`.
 Each entry: `{ queue, jobId, name, data, failedReason }`.
 
 ## Versioning

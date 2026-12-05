@@ -26,6 +26,7 @@ web UI. Each service applies its own migrations on start.
 | scoring    | http://localhost:3003/health               |
 | web        | http://localhost:8080                      |
 | payment gateway simulator | http://localhost:4001/admin/faults |
+| scanning hub simulator | http://localhost:4002/health |
 | MinIO      | http://localhost:9001 (minioadmin / minioadmin) |
 
 ## Run the tests
@@ -41,12 +42,17 @@ platform, so this command starts it if it is not already up.
 
 ```sh
 docker compose run --rm scenarios list
+docker compose run --rm scenarios run all --seed 42                # 1, 2, 4, 5, 6, 7, 10, 11 in turn, then a summary
+docker compose run --rm scenarios run all --seed 42 --applicants 3000   # the same, quicker
 docker compose run --rm scenarios run 1 --seed 42
 docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
 docker compose run --rm scenarios run 2 --seed 42 --scale full   # allocation, 9,00,000 applicants
 docker compose run --rm scenarios run 4 --seed 42                # admit cards, a worker killed halfway
 docker compose run --rm scenarios run 5 --seed 42                # photo change jumps the bulk run
 docker compose run --rm scenarios run 6 --seed 42                # 5,000 status requests during generation
+docker compose run --rm scenarios run 7 --seed 42                # hub upload breaks and resumes; same batch twice
+docker compose run --rm scenarios run 10 --seed 42               # revised key: re-score, re-normalise, explain
+docker compose run --rm scenarios run 11 --seed 42               # the same with a scoring worker killed mid-re-score
 # --applicants N overrides the size of any generated-data scenario
 ```
 
@@ -55,7 +61,8 @@ then checks every invariant and prints PASS/FAIL. It exits non-zero on any failu
 generates the same applicants and choices; it prints a trace ID you can grep for in the logs.
 
 The `scenarios` and `tests` containers mount the Docker socket **for fault injection only**: Scenario 4
-really kills an admit-card worker container (SIGKILL) halfway through a batch, then restarts it.
+really kills an admit-card worker container (SIGKILL) halfway through a batch, and Scenario 11 a
+scoring worker mid-re-score; both restart the container afterwards.
 
 ## Scale, stop and kill components
 
