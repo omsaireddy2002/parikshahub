@@ -11,6 +11,11 @@ export interface Endpoints {
   results: string;
   gateway: string;
   hub: string;
+  identity: string;
+  notifications: string;
+  smsVendor: string;
+  whatsappVendor: string;
+  departmentSim: string;
   internalToken: string;
 }
 
@@ -22,6 +27,11 @@ export function endpointsFromEnv(): Endpoints {
     results: process.env.RESULTS_URL ?? 'http://localhost:3004',
     gateway: process.env.GATEWAY_URL ?? 'http://localhost:4001',
     hub: process.env.HUB_URL ?? 'http://localhost:4002',
+    identity: process.env.IDENTITY_URL ?? 'http://localhost:3005',
+    notifications: process.env.NOTIFICATIONS_URL ?? 'http://localhost:3006',
+    smsVendor: process.env.SMS_VENDOR_URL ?? 'http://localhost:4003',
+    whatsappVendor: process.env.WHATSAPP_VENDOR_URL ?? 'http://localhost:4004',
+    departmentSim: process.env.DEPARTMENT_SIM_URL ?? 'http://localhost:4005',
     internalToken: process.env.INTERNAL_TOKEN ?? 'dev-internal-token',
   };
 }
@@ -215,6 +225,49 @@ export class Client {
   }
   setClock(nowIso: string) {
     return this.call('POST', `${this.urls.payments}/admin/clock`, { now: nowIso });
+  }
+
+  // ---- notifications ----
+  notificationsReset() {
+    return this.internal('POST', `${this.urls.notifications}/dev/notifications/reset`);
+  }
+  notificationRevisions() {
+    return this.internal('GET', `${this.urls.notifications}/notifications/revisions`);
+  }
+  notificationReport(revisionId: string) {
+    return this.internal('GET', `${this.urls.notifications}/notifications/report?revisionId=${revisionId}`, undefined, 60_000);
+  }
+  departmentDeliveries(departmentCode?: string) {
+    return this.internal('GET', `${this.urls.notifications}/departments/deliveries${departmentCode ? `?departmentCode=${departmentCode}` : ''}`);
+  }
+  notificationsInvariants() {
+    return this.internal('GET', `${this.urls.notifications}/internal/invariants`, undefined, 60_000);
+  }
+  /** Log in as a demo user (identity service) and return the bearer token. */
+  async login(username: string, password: string): Promise<string> {
+    const r = await this.call('POST', `${this.urls.identity}/auth/login`, { username, password }, { asPublic: true });
+    if (r.status !== 200) throw new Error(`login as ${username} failed: ${r.status}`);
+    return r.body.accessToken ?? r.body.token;
+  }
+  alertsAs(token: string) {
+    return this.call('GET', `${this.urls.notifications}/alerts`, undefined, { asPublic: true, headers: { authorization: `Bearer ${token}` } });
+  }
+
+  // ---- SMS / WhatsApp vendor and department simulators ----
+  vendorReset(vendor: 'sms' | 'whatsapp') {
+    return this.call('POST', `${vendor === 'sms' ? this.urls.smsVendor : this.urls.whatsappVendor}/admin/reset`);
+  }
+  vendorStats(vendor: 'sms' | 'whatsapp') {
+    return this.call('GET', `${vendor === 'sms' ? this.urls.smsVendor : this.urls.whatsappVendor}/admin/stats`);
+  }
+  departmentSimReset() {
+    return this.call('POST', `${this.urls.departmentSim}/admin/reset`);
+  }
+  departmentDown(department: string, downForMs: number) {
+    return this.call('POST', `${this.urls.departmentSim}/admin/faults`, { department, downForMs });
+  }
+  departmentsReceived() {
+    return this.call('GET', `${this.urls.departmentSim}/admin/received`);
   }
 
   // ---- scanning hub simulator ----

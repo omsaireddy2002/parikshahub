@@ -165,14 +165,38 @@ export function Finance() {
   );
 }
 
-/** Scanning operator: batches per hub, missing sheets, review queue (read-only). */
+/** Scanning operator: alerts (e.g. corrupt sheets), batches per hub, missing sheets, review queue (read-only). */
 export function Scanning() {
+  const alerts = useLoad(() => api('/notifications/alerts'), [], 5000);
   const batches = useLoad(() => api('/scoring/scan/batches'), [], 5000);
   const review = useLoad(() => api('/scoring/review/sheets'), [], 10000);
   const [open, setOpen] = useState<{ hubId: string; batchId: string } | null>(null);
   const detail = useLoad(() => (open ? api(`/scoring/scan/batches/${open.hubId}/${open.batchId}`) : Promise.resolve(null)), [open?.hubId, open?.batchId]);
   return (
     <>
+      <Section title="Alerts (need action)">
+        <Show l={alerts}>
+          {(as: any[]) =>
+            as.length === 0 ? (
+              <p className="muted">No alerts.</p>
+            ) : (
+              <table>
+                <thead><tr><th>Raised</th><th>Type</th><th>Message</th><th>Trace ID</th></tr></thead>
+                <tbody>
+                  {as.map((a) => (
+                    <tr key={a.id}>
+                      <td>{new Date(a.raisedAt).toLocaleString()}</td>
+                      <td><Badge value={a.alertType} /></td>
+                      <td>{a.message}</td>
+                      <td><code>{a.traceId ?? ''}</code></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )
+          }
+        </Show>
+      </Section>
       <Section title="Upload batches">
         <Show l={batches}>
           {(bs: any[]) =>
