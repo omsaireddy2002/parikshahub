@@ -22,11 +22,11 @@ export async function run(ctx: ScenarioContext): Promise<void> {
   const run = await seedAndAllocate(ctx, applicants);
   const p0 = await batchProgressFor(client, run.runId);
 
-  // Candidate ids from the batch (generated or not yet).
-  const ids = [...(await allCards(client, 'PENDING')), ...(await allCards(client, 'GENERATED'))]
-    .filter((c) => c.batchId === p0.batchId)
-    .map((c) => c.applicantId);
-  const sample = rng.sample(ids, Math.min(1000, ids.length));
+  // Candidates in the batch (generated or not yet), and their real card ids.
+  const batchCards = [...(await allCards(client, 'PENDING')), ...(await allCards(client, 'GENERATED'))].filter((c) => c.batchId === p0.batchId);
+  const cardOf = new Map(batchCards.map((c) => [c.applicantId, c.cardId]));
+  const sample = rng.sample([...cardOf.keys()], Math.min(1000, cardOf.size));
+  let wrongCard = 0;
 
   const before = await progressNow(client);
   const latencies: number[] = [];
@@ -46,6 +46,8 @@ export async function run(ctx: ScenarioContext): Promise<void> {
         const s = r.status === 200 ? r.body.status : `HTTP_${r.status}`;
         statuses[s] = (statuses[s] ?? 0) + 1;
         if (r.status !== 200 && errors.length < 5) errors.push(r);
+        // The answer must be about this candidate's CURRENT card, not a stale one.
+        if (r.status === 200 && r.body.cardId !== cardOf.get(id)) wrongCard++;
         if (s === 'PENDING' && typeof r.body.cardsAhead === 'number') pendingWithPosition++;
         if (s === 'GENERATED' && typeof r.body.downloadUrl === 'string' && r.body.downloadUrl.includes('X-Amz-Signature')) generatedWithUrl++;
       }
@@ -68,6 +70,12 @@ export async function run(ctx: ScenarioContext): Promise<void> {
     statuses,
   );
   report.step('p95 latency under 1 second', pct(0.95) < 1000, { p95: pct(0.95) });
+  report.step(`every answer is about the candidate's current card (${wrongCard} stale)`, wrongCard === 0, { wrongCard });
+  report.step(
+    `the burst saw cards still being generated (${statuses.PENDING ?? 0} PENDING answers)`,
+    (statuses.PENDING ?? 0) > 0,
+    statuses,
+  );
 
   await waitUntil(client, 'bulk run finished', (p) => p.pending === 0, 120 * 60_000);
   await reportCardInvariants(ctx, 'after the bulk run');

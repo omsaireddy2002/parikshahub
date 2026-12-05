@@ -1,3 +1,4 @@
+import type Redis from 'ioredis';
 import { Rng, logger, uuidFromRng } from '@pariksha/shared';
 import type { Db } from '../db';
 import { DISTRICTS } from '../applications';
@@ -22,6 +23,14 @@ export interface GenerateOptions {
   centres?: number; // default 450
   /** Delete previously generated applicants and deactivate the active run first. */
   reset?: boolean;
+  /**
+   * With reset: the Redis client whose admit card read model must be cleared.
+   * Reset deletes cards and the same seeded applicants come back with new
+   * version-1 cards, so cached "v1 GENERATED" entries would otherwise point at
+   * PDFs of cards that no longer exist. (Outside this dev reset, cards are
+   * never deleted and versions only go up, so the cache cannot go stale.)
+   */
+  redis?: Redis;
 }
 
 const DISTRICT_NAMES = [
@@ -140,10 +149,23 @@ export async function generateAllocationData(db: Db, opts: GenerateOptions) {
     { timeout: 20 * 60_000 },
   );
 
+  if (opts.reset && opts.redis) await clearAdmitCardCache(opts.redis);
   await db.$executeRawUnsafe('ANALYZE applications');
 
   const capacity = centres.reduce((n, c) => n + c.seats, 0) * 3;
   const summary = { seed: opts.seed, applicants: opts.applicants, centres: centreCount, totalSeats: capacity, ms: Date.now() - started };
   logger.info('allocation demo data generated', summary);
   return summary;
+}
+
+/** Delete every admitcard:* key (status records and progress), 1,000 at a time. */
+async function clearAdmitCardCache(redis: Redis): Promise<number> {
+  let cursor = '0';
+  let deleted = 0;
+  do {
+    const [next, keys] = await redis.scan(cursor, 'MATCH', 'admitcard:*', 'COUNT', 1000);
+    if (keys.length > 0) deleted += await redis.unlink(...keys);
+    cursor = next;
+  } while (cursor !== '0');
+  return deleted;
 }

@@ -31,7 +31,7 @@ let queues: CardQueues;
 
 /** Seed, allocate, and create the run's PENDING cards (what the allocation worker does on AllocationCompleted). */
 async function issueCards(applicants: number) {
-  await generateAllocationData(prisma, { seed: SEED, applicants, centres: 6, reset: true });
+  await generateAllocationData(prisma, { seed: SEED, applicants, centres: 6, reset: true, redis });
   const runId = await newRun();
   await executeRun(prisma, runId);
   const event = createEvent({ type: 'AllocationCompleted', version: 1, producer: 'allocation', payload: { runId } });

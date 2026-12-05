@@ -140,7 +140,7 @@ export function createAllocationApp(opts: { db: Db; redis: Redis; cards: AdmitCa
             res.status(400).json({ error: 'applicants 0..2000000, centres 1..999' });
             return;
           }
-          res.json(await generateAllocationData(db, { seed, applicants, centres, reset: b.reset === true }));
+          res.json(await generateAllocationData(db, { seed, applicants, centres, reset: b.reset === true, redis: opts.redis }));
         });
       }
     },
