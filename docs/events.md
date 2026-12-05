@@ -238,15 +238,37 @@ never receives names and dates of birth.
 | | |
 |---|---|
 | Producer | results worker, in the transaction that records a revision LIVE (after its minute) |
-| Consumers | none yet (departments and notifications, Scenarios 13 and 14) |
-| Queue | none yet |
+| Consumers | notifications: records the revision and queues `notifications.import` (candidate notifications and department webhooks) |
+| Queue | `notifications.events` |
 
 ```json
-{ "publicationId": "…", "revisionId": "…", "revisionNo": 2, "normalisationVersionId": "…", "liveFrom": "…", "reason": "shift 1 normalisation corrected", "candidates": 900000 }
+{ "publicationId": "…", "revisionId": "…", "revisionNo": 2, "normalisationVersionId": "…", "liveFrom": "…", "reason": "shift 1 normalisation corrected", "candidates": 900000,
+  "archiveBucket": "results-archive", "archiveKey": "revisions/…/rev-2-….ndjson.gz", "rowsSha256": "…" }
 ```
+
+`archiveBucket`, `archiveKey` and `rowsSha256` were added to v1 without a new version: they are
+additions, and a consumer that ignores unknown fields is unaffected. Notifications reads the revision's
+rows from that file (9 lakh rows do not fit in an event) and refuses it if the checksum does not match.
 
 Lookups do not wait for this event: a revision becomes visible at its minute through the read
 model's pointer; this event records and announces it.
+
+### AlertRaised v1
+
+| | |
+|---|---|
+| Producer | scoring, in the same transaction that parks a sheet as CORRUPT (the alert exists if and only if the sheet is parked) |
+| Consumers | notifications: stores it (with the event's trace ID), logs it at error level, shows it to the audience role (`GET /alerts`) |
+| Queue | `notifications.events` |
+
+```json
+{ "alertType": "CORRUPT_SHEET", "severity": "error", "audience": "SCANNING_OPERATOR",
+  "message": "Sheet SH-… from HUB-A (batch A-1) has a corrupt image: rescan and upload it again.",
+  "details": { "sheetId": "…", "hubId": "HUB-A", "batchId": "A-1", "imageKey": "…" }, "raisedAt": "…" }
+```
+
+Notifications also records its own alerts directly (`DEPARTMENT_DELIVERY_FAILED`, audience CONTROLLER)
+when a department webhook has failed for 3 days.
 
 ### system.ping v1
 
@@ -273,6 +295,10 @@ Payload: `{}`.
 | `results.import` | NormalisationCompleted consumer | results-worker | `import` `{ normalisationVersionId }`, jobId `import-{id}` | 1 |
 | `results.build` | results API (schedule / revision) | results-worker | `build` `{ revisionId }`, jobId `build-{revisionId}` | 1 |
 | `scoring.maintenance` | BullMQ job scheduler | scoring-worker | `sweep` every 30s: re-enqueue sheets stuck in RECEIVED; sweep open processes | 1 |
+| `notifications.events` | outbox relays | notifications-worker | ResultPublished, AlertRaised | 2 |
+| `notifications.import` | ResultPublished consumer | notifications-worker | `import` `{ revisionId, archiveBucket, archiveKey, rowsSha256 }`, jobId `import-{revisionId}` | 1 |
+| `notifications.sms` | import, receipt sweep (fallbacks) | notifications-worker | `send` `{ notificationId }`, jobId = notification id; **global limiter 8 per 100 ms (80/s) across all workers**; 12 attempts | 20 per process |
+| `notifications.whatsapp` | import, receipt sweep (fallbacks) | notifications-worker | same; global limiter 50 per 100 ms (500/s) | 50 per process |
 
 Every queue has the same defaults (`packages/shared/src/queues.ts`):
 
@@ -309,12 +335,20 @@ NOTHING`): a killed worker's chunk rolls back and is re-run by another worker af
 expires; a chunk that exhausts its retries marks the process FAILED (step RESCORING, reason).
 A normalisation that exhausts its retries marks it FAILED (step NORMALISING).
 
+Notification specifics: a send job's id is the notification id, which is also the idempotency key
+sent to the vendor; a retried send that the vendor already accepted gets the same message id back and
+nothing is sent twice. A 429 from the vendor is retried with back-off (back-pressure, not failure).
+Every 2 seconds each notifications worker runs the receipt sweep (SMS with no receipt after 2 minutes:
+PRESUMED_DROPPED and a WhatsApp FALLBACK; WhatsApp with no receipt after 10 minutes: an SMS FALLBACK
+if SMS was not tried, otherwise unreached) and the department dispatcher. Both are safe to run in
+several workers at once (atomic `UPDATE ... RETURNING`, `ON CONFLICT DO NOTHING`, `FOR UPDATE SKIP LOCKED`).
+
 ## Dead-letter queues
 
 `payments.events.dlq`, `allocation.events.dlq`, `scoring.events.dlq`, `payments.maintenance.dlq`, `allocation.runs.dlq`,
 `admit-cards.bulk.dlq`, `admit-cards.urgent.dlq`, `admit-cards.maintenance.dlq`, `scoring.ingest.dlq`,
 `scoring.rescore.dlq`, `scoring.normalise.dlq`, `scoring.maintenance.dlq`, `results.events.dlq`, `results.import.dlq`,
-`results.build.dlq`.
+`results.build.dlq`, `notifications.events.dlq`, `notifications.import.dlq`, `notifications.sms.dlq`, `notifications.whatsapp.dlq`.
 Each entry: `{ queue, jobId, name, data, failedReason }`.
 
 ## Versioning
@@ -329,6 +363,51 @@ To come (scenario 17). Rule already in place: a payload change that breaks consu
 constant time. Every callback is stored raw in `gateway_callbacks` (including rejected ones).
 The gateway transaction id is the idempotency key. Duplicates return 200 so the gateway stops retrying.
 
+## Vendor delivery receipts (inbound, not on the broker)
+
+`POST /vendors/sms/receipts` and `POST /vendors/whatsapp/receipts` on notifications.
+`x-vendor-signature = hex(HMAC-SHA256(VENDOR_HMAC_SECRET, raw body))`; unsigned receipts get 401.
+Body `{ messageId, idempotencyKey, status: "DELIVERED", deliveredAt }`. A receipt only moves a
+notification whose id and vendor message id both match, from SENT or PRESUMED_DROPPED to DELIVERED
+(a late receipt still counts; a repeated one changes nothing).
+
 ## Department notifications and how to verify them
 
-To come. They will be signed the same way as gateway callbacks (`packages/shared/src/signing.ts`).
+For every result revision, each of the 40 recruiting departments receives one `POST` to its
+registered URL with its selections for that revision, **in revision order**, retried with back-off
+(30 s doubling to 1 hour) for up to 3 days while the department answers with an error or times out.
+
+Headers:
+
+| Header | Meaning |
+|--------|---------|
+| `X-PH-Timestamp` | Unix seconds when this attempt was sent (real time) |
+| `X-PH-Signature` | hex HMAC-SHA256 with the department's secret over `"<X-PH-Timestamp>.<raw body>"` |
+| `X-PH-Revision` | the revision number (also in the body) |
+| `X-PH-Delivery` | delivery id, the same on every retry of this revision (also in the body) |
+
+Body:
+
+```json
+{ "deliveryId": "…", "departmentCode": "DEPT-07", "revisionNo": 3, "revisionId": "…", "publishedAt": "…",
+  "changedSincePrevious": true, "selectionHash": "…",
+  "selected": [ { "rank": 7, "rollNumber": "R100000123", "name": "…", "normalisedMarks": 141.25 } ] }
+```
+
+**How a department verifies a notification** (the department simulator does exactly this):
+
+1. Read the raw body bytes before parsing JSON (the signature covers the exact bytes).
+2. Reject (401) if `X-PH-Timestamp` is missing or more than 300 seconds from your own clock. This
+   stops an old captured request from being replayed later.
+3. Compute `hex(HMAC-SHA256(secret, timestamp + "." + rawBody))` and compare it with
+   `X-PH-Signature` **in constant time**. Reject (401) if different: the body or timestamp was
+   changed, or it was signed with another department's secret. A replay with a fresh timestamp fails
+   here, because the old signature does not cover the new timestamp.
+4. If `revisionNo` is less than or equal to the last revision you processed, answer 200 and ignore
+   it: it is a retry of something you already have (or an older revision). Answering 200 stops retries.
+5. Otherwise store it, remember `revisionNo` as the last processed, and answer 2xx. Any other answer
+   (or no answer within 10 s) means "try again later".
+
+Secrets: one per department, issued out of band. In this repository they are derived from a dev seed
+(`departmentSecret(seed, code)` in `packages/shared/src/signing.ts`); production would issue random
+secrets and allow two at once during rotation.

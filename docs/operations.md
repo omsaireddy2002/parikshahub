@@ -1,6 +1,13 @@
 # Operations
 
-## Deployed setup
+## Where it runs
+
+ParikshaHub runs locally with Docker Compose (`docker compose up --build`); there is no public
+deployment, and none is required. The walkthrough is recorded against this local setup. Every number
+below was measured on one laptop (Docker Desktop, 8 GB VM) with scaled-down runs (3,000 and 20,000
+candidates, plus 9 lakh where noted) and the k6 load test; figures for 9 lakh are extrapolated from
+those runs, with the assumptions stated next to each. Production sizing (more worker copies, PgBouncer,
+managed Redis and object storage) is described as a plan, not something that was deployed.
 
 ## Seat allocation (measured)
 
@@ -224,6 +231,60 @@ archive in object storage after checking its sha256.
 **Monitoring for result day:** lookup p95 and error rate per container, results container CPU, Redis
 memory and hit/miss, the share of requests served from the database fallback (should be 0), and the
 read-model sync loop's "pointer written" log line at publication.
+
+## Notifications (measured)
+
+Scenario 13 at 20,015 candidates (seed 42, laptop, 2 notifications-worker copies). Timed from the
+minute results went live, so the times include the ResultPublished event, reading the revision file
+and creating 20,015 notification rows (about 2 s).
+
+| | SMS | WhatsApp |
+|---|---|---|
+| Primary notifications | 2,612 (13.1%) | 17,403 |
+| All handed to the vendor after | 44.9 s (58/s average, 80/s limit) | 69.0 s (252/s average, 500/s limit) |
+| Most requests in any one second (vendor's count) | 88 (limit 100) | 525 |
+| Rejected with 429 | 0 | 0 |
+| Silently dropped by the vendor | 53 (2.0%) | 0 |
+| Reached by fallback | 53 by WhatsApp, 2 minutes later | none needed |
+| Re-sent on the same channel | 0 | 0 |
+
+Result: 20,015 of 20,015 reached on at least one channel, 0 unreached, no duplicate per channel.
+
+**Extrapolation to 9 lakh.** At the limiter rates (DR29): SMS 1,17,000 at 80/s = 24.4 min, WhatsApp
+7,83,000 at 500/s = 26.1 min, plus 2 minutes for the last dropped SMS to fall back: inside 30 minutes.
+**At the rates measured on this laptop it would not fit**: SMS 33.5 min, WhatsApp 51.7 min. The vendors
+are not the limit here. Every send is a database read plus a conditional update, and Postgres (170% CPU),
+both workers and the admit-card workers (still rendering cards for the freshly seeded candidates) shared
+one 8 GB Docker VM. So the assumption is that, with 4 worker copies and a database that is not shared
+with the rest of the platform, the 500/s WhatsApp limit is reached. That has not been measured.
+
+**What broke first, and was fixed.** The first runs used 50 in-flight WhatsApp sends per worker. The
+single-process vendor simulator could not answer in time, 1,287 sends hit the 5 s client timeout, and
+exponential back-off stretched sending to 15 minutes. Worse, a receipt that arrived before the worker
+had recorded SENT was ignored, so 713 notifications waited 10 minutes and their candidates were sent a
+needless SMS fallback. Fixes: a receipt now counts even for a notification still QUEUED; 5 SMS and 20
+WhatsApp sends in flight per worker; a 15 s timeout (a retried send is safe: same idempotency key).
+SMS at 9 per 100 ms (90/s) produced 35 429s in 3,065 requests (network jitter bunched requests into the
+vendor's sliding second); 8 per 100 ms produced none.
+
+**Departments (Scenario 14, 2,015 candidates).** 40 departments x 3 revisions = 120 webhooks. One department
+was down for 24 simulated hours (clock moved in 2-hour steps): 12 failed attempts on its revision 2,
+revision 3 waiting behind it, then both delivered in order within one dispatcher pass of it coming back.
+0 rejected signatures, 0 re-deliveries.
+
+**Cost of the channel split** (assumed prices, not quotes: SMS Rs 0.25, WhatsApp utility message Rs 0.80):
+
+| Plan | Messages | Cost per publication | Time for 9 lakh |
+|------|----------|----------------------|-----------------|
+| All SMS | 9,00,000 SMS | Rs 2.25 lakh | 2.5 hours at 100/s |
+| DR29 split (13% / 87%) | 1,17,000 SMS + 7,83,000 WhatsApp | Rs 0.29 lakh + Rs 6.26 lakh = **Rs 6.56 lakh** | ~26 minutes |
+| Fallbacks | ~2,340 WhatsApp (2% of SMS) | + Rs 1,900 | + 2 minutes |
+
+The 30-minute promise costs about Rs 4.3 lakh more per publication (2.9x). Every corrected revision
+notifies everyone again, so a publication with two corrections costs about Rs 20 lakh. Cheaper choices
+for corrections would be: notify only candidates whose result changed (the "what changed" data exists),
+or send corrections all by SMS over 2.5 hours, since a correction has no 30-minute promise. Neither is
+built.
 
 ## What scales and what breaks first
 

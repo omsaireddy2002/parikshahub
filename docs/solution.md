@@ -61,6 +61,15 @@
   reason, older revisions are kept, and a candidate whose result changed can see what and why.
 - R27. A lookup returns only the requester's own result and reveals nothing about anyone else.
 
+### Notifications (Board chairman, IT cell, recruiting departments, invariant 9, scenarios 13, 14, 16)
+
+- R28 When a result revision goes live, every candidate is notified, within 30 minutes for 9 lakh.
+- R29 At most one notification per candidate, per revision, per channel (invariant 9), enforced by a unique key, under retries and concurrent workers.
+- R30 Never exceed the SMS vendor's 100 messages/second, however many workers run; extra work waits (back-pressure).
+- R31 The SMS vendor silently drops about 2%. A missing receipt never causes an SMS resend (a resend could deliver twice); those candidates are reached by WhatsApp. Candidates reached on no channel are reported.
+- R32 Each of the 40 recruiting departments receives every revision of its selections by a signed webhook, exactly once and in order, even after a day of downtime.
+- R33 A corrupt answer sheet raises an alert the scanning operator sees, logged at error level with the trace ID, without blocking other sheets.
+
 ### Roles and access (invariant 10)
 
 | Role | Why it exists (from the brief) | May do |
@@ -71,7 +80,7 @@
 | SUBJECT_EXPERT | "Subject experts" publish keys | publish answer key versions; see re-scoring processes, normalisation, marks explanations |
 | SCANNING_OPERATOR | the scanning agency's hubs | create batches, upload sheets (hubs as machine clients use the internal token), see batches, missing sheets and the review queue |
 | HELPDESK | "Candidate helpdesk" calls | find a candidate by roll number, see fee, admit card status (not the card), marks explanation; **never the photo or the answer sheet** |
-| DEPARTMENT | "Recruiting departments" | see published result revisions (signed selection notifications come with Scenario 14) |
+| DEPARTMENT | "Recruiting departments" | see published result revisions; receive signed selection webhooks per revision (DR30) |
 
 Enforced on the server, on every route, by shared middleware: `allow(...roles)` and, for routes that
 take an applicant id, `ownApplicantOnly`, which answers 404 (not 403) for someone else's id so a
@@ -113,6 +122,9 @@ page, result lookup (roll number + date of birth, rate limited), published answe
 | Is "earlier date of birth" the older candidate? | Yes: an earlier date ranks higher. |
 | Can a correction go live immediately? | Yes (default `liveFrom = now`), or at a later announced minute; never before the previous revision. |
 | What if scoring is down at the announced minute? | Nothing happens at the minute that needs scoring: the revision was built and loaded when it was scheduled. Scheduling itself needs scoring (to confirm readiness). |
+| 9 lakh notifications in 30 minutes vs SMS at 100/s | 9 lakh in 30 min needs 500/s; SMS alone at 100/s takes 2.5 h. Split by channel (DR29): 13% SMS at 80/s (1,17,000 in 24.4 min) and 87% WhatsApp at 500/s (7,83,000 in 26.1 min). Both finish inside 30 min with ~4-5 min left for fallbacks. Costs about 2.9x all-SMS (see operations.md). |
+| SMS accepted but no receipt: resend? | No. The vendor drops silently, so "no receipt" may also mean "delivered, receipt lost"; a resend risks a duplicate. After 2 minutes (controllable clock) the SMS is PRESUMED_DROPPED and the candidate gets WhatsApp instead. WhatsApp receipts are late, so it waits 10 minutes; a WhatsApp-first candidate with no receipt then gets SMS; a candidate with no receipt on both is reported unreached. |
+| Which selections does a department get? | The brief gives 3,200 posts across 40 departments but no allocation rule. Simplification (DR30): the top 3,200/9,00,000 of the merit list (at least 40) are dealt to DEPT-01..DEPT-40 round-robin in rank order. Every revision is sent, with `changedSincePrevious`. |
 | Accessibility that cannot be met anywhere | The whole run fails with a report listing who could not be placed and why. An operator must add capacity (e.g. ground-floor seats) and re-run. |
 
 ## 3. Architecture diagram
@@ -131,6 +143,13 @@ Workers: `payments-worker` (ApplicationSubmitted consumer, reconciliation, refun
 `allocation-worker` (FeeSettled and AllocationCompleted consumers, allocation runs), `admit-card-worker`
 (renders PDFs; 2 copies by default), `scoring-worker` (roster, ingestion, re-scoring, normalisation;
 2 copies by default). Each is a separate process from the same image.
+
+Notifications is its own service (own database, own workers) because sending is slow, external and
+rate-limited: 9 lakh messages over ~25 minutes, receipts arriving for minutes after, departments that
+may be down for days. None of that may slow result lookups or scoring. It learns about revisions only
+from ResultPublished (and reads the revision's archived file, checksum checked), and about alerts from
+AlertRaised. `notifications-worker` runs 2 copies; the vendor limits are global, so more copies never
+send faster.
 
 Results is a fourth service because result day is a different system: 20 lakh lookups in the first
 hour (a read-only, cache-friendly, spiky load) must keep working when scoring, which is write-heavy and
@@ -318,6 +337,36 @@ is proxied, so the browser needs no CORS and never sees internal addresses. ngin
 names through Docker's DNS at request time: resolving them once at start-up sent requests to the
 wrong containers after the scenarios restarted containers and their IPs changed (found while testing).
 
+**DR29. Notifications are split across channels by a fixed share, under global rate limits.**
+*Numbers.* 9,00,000 candidates in 30 minutes is 500/s. SMS takes 100/s: 9 lakh by SMS alone is
+9,000 s = 2.5 h. WhatsApp (simulated as reliable, 2,000/s capacity, late receipts) is limited here to
+500/s. So each candidate gets one primary channel, chosen by a hash of their id (stable across
+retries): 13% SMS, 87% WhatsApp.
+SMS 1,17,000 at 80/s = 1,462 s = 24.4 min; WhatsApp 7,83,000 at 500/s = 1,566 s = 26.1 min.
+Fallbacks: about 2% of SMS (2,340) are dropped and go to WhatsApp 2 minutes after sending, which adds
+seconds to the WhatsApp queue. Everyone is reached within ~28 minutes.
+*Why 80/s and not 100/s.* The limiter is BullMQ's (in Redis, shared by every worker copy). At
+9 per 100 ms (90/s), network jitter bunched requests, and the vendor's sliding one-second window
+answered 429 about 1% of the time (35 of 3,065 in a Scenario 13 run). A 429 is still safe (the job
+retries with back-off; the idempotency key prevents a double send), but the brief asks for the limit
+never to be exceeded, so the limiter keeps 20% headroom.
+*Trade-offs.* WhatsApp costs more per message (operations.md: about Rs 6.6 lakh per publication against
+Rs 2.25 lakh for all-SMS, with assumed prices). Candidates without WhatsApp need SMS: in production the
+split would come from known channel preferences, not a hash. Phone numbers are not modelled: vendors are
+addressed with a pseudo-recipient per roll number, so the repository holds no personal data.
+
+**DR30. Department webhooks: one outbox row per department per revision, delivered strictly in order.**
+`department_deliveries` holds one row per department and revision, created in the same transaction as
+the candidate notifications. The dispatcher only ever tries the *oldest pending* row of each
+department, so revision n+1 never overtakes revision n. Back-off doubles from 30 s up to 1 hour between
+attempts (controllable clock), for up to 3 days; then the delivery is FAILED and a controller alert is
+raised. Each attempt is signed afresh: HMAC-SHA256 with a per-department secret over
+`timestamp.body`, with the revision number and delivery id in headers (verification steps in
+events.md). The receiver ignores a revision it already has, so a retry after a lost response is
+harmless. *Trade-offs:* one department being down never delays the others, but a department that stays
+down blocks its own later revisions (on purpose: in-order delivery). Departments are told every
+revision, even unchanged ones (`changedSincePrevious: false`), so silence never means "unchanged".
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
@@ -334,13 +383,18 @@ wrong containers after the scenarios restarted containers and their IPs changed 
 | 10 | Revised key: re-score, re-normalise, explain | Passes (3,000 and 20,000) | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
 | 11 | Scoring worker crashes mid-re-score | Passes (real container kill at ~40-50% of re-scoring; 3,000 x 10 runs, 20,000) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
 | 12 | Results live at the announced minute; lookups work with scoring stopped | Passes (3,000 and 20,000; real containers stopped) | `services/results/test/*.test.ts`, `scenarios/test/results-scenarios.test.ts` | `run 12` |
-| 13 | 9 lakh SMS through a lossy vendor | Not started | | |
-| 14 | Corrected normalisation published as a revision; departments notified | Partly: revisions with reasons, immutable rows and the per-candidate "what changed" view are built and tested; department notifications are not | `publish.test.ts` | |
-| 15-18 | | Not started (16, corrupt image, is handled for sheets: DLQ + error log, not blocking; 18, rebuilding the merit list, has its groundwork: archived revisions restore with a checksum check) | | |
+| 13 | 9 lakh notifications through a lossy, rate-limited SMS vendor | Passes (20,000 and 3,000; 9 lakh extrapolated, see operations) | `services/notifications/test/notifications.test.ts` | `run 13` |
+| 14 | Corrected normalisation published as a revision; departments notified | Passes for the department part (one department down for a simulated day gets every revision once, in order, signed); revisions with reasons and immutable rows from Scenario 12 | `notifications.test.ts`, `publish.test.ts` | `run 14` |
+| 16 | Corrupt sheet image | Passes: parked as CORRUPT (DLQ, error log with trace ID), other sheets unaffected, alert shown to the scanning operator | `scan.test.ts`, `notifications.test.ts` | `run 16` |
+| 15, 17, 18 | | Not started (18, rebuilding the merit list, has its groundwork: archived revisions restore with a checksum check) | | |
 
-`docker compose run --rm scenarios run all` runs 1, 2, 4, 5, 6, 7, 10 and 11 in turn and prints a summary.
+`docker compose run --rm scenarios run all` runs 1, 2, 4, 5, 6, 7, 10, 11, 12, 13, 14 and 16 in turn and prints a summary.
 
 ## 7. Known bugs and limitations
+
+- Notifications: if revision n+1's import finished before revision n's (not possible in normal use: revisions are minutes apart and imported one at a time), a department would receive n+1 first and then ignore n. The in-order guarantee assumes revisions are imported in order.
+- Notifications: a vendor receipt is matched on idempotency key + message id and must be signed; a real vendor's receipt format and retry policy would need adapting.
+- Postgres `max_connections` is raised to 300 in Compose: every service and worker copy keeps its own Prisma pool, and the default 100 ran out in Scenario 14. Production would put PgBouncer in front.
 
 - No authentication yet: `GET /applications/:id` and `GET /fees/:applicantId` are open to anyone
   who knows the applicant's UUID (invariant 10 is not met yet).

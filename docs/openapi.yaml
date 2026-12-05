@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     Public, admin, internal and simulator endpoints.
 
@@ -28,7 +28,17 @@ servers:
     description: payment gateway simulator
   - url: http://localhost:4002
     description: scanning hub simulator
+  - url: http://localhost:3006
+    description: notifications
+  - url: http://localhost:4003
+    description: SMS vendor simulator (the WhatsApp vendor simulator is the same program on 4004)
+  - url: http://localhost:4005
+    description: department endpoints simulator
 tags:
+  - name: Notifications
+    description: notifications service (candidate notifications, department webhooks, alerts)
+  - name: Simulators
+    description: SMS / WhatsApp vendor and department endpoint simulators (stand-ins for outside parties)
   - name: Auth
     description: identity service (logins, access tokens)
   - name: Applications
@@ -1062,6 +1072,165 @@ paths:
                   traceId: { type: string }
 
   # ---------------- Payment gateway simulator (port 4001) ----------------
+  /vendors/{vendor}/receipts:
+    post:
+      tags: [Notifications]
+      summary: Delivery receipt from the SMS or WhatsApp vendor (signed)
+      description: |
+        `x-vendor-signature` = hex HMAC-SHA256(VENDOR_HMAC_SECRET, raw body). Moves the matching
+        notification (id = idempotencyKey AND vendor message id) from SENT or PRESUMED_DROPPED to DELIVERED.
+        Repeats change nothing.
+      servers: [{ url: http://localhost:3006 }]
+      security: []
+      parameters:
+        - { name: vendor, in: path, required: true, schema: { type: string, enum: [sms, whatsapp] } }
+        - { name: x-vendor-signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messageId, idempotencyKey, status]
+              properties:
+                messageId: { type: string }
+                idempotencyKey: { type: string, format: uuid }
+                status: { type: string, enum: [DELIVERED] }
+                deliveredAt: { type: string, format: date-time }
+      responses:
+        '200': { description: '{ outcome: delivered | no_change }' }
+        '401': { description: Bad or missing signature }
+  /notifications/revisions:
+    get:
+      tags: [Notifications]
+      summary: Result revisions notifications has been told about (newest first). Role CONTROLLER.
+      servers: [{ url: http://localhost:3006 }]
+      responses:
+        '200': { description: '[{ revisionId, revisionNo, publicationId, candidates, smsShare, liveFrom, importedAt }]' }
+  /notifications/report:
+    get:
+      tags: [Notifications]
+      summary: Sent / delivered / fallback / unreached per channel for one revision (default the latest). Role CONTROLLER.
+      servers: [{ url: http://localhost:3006 }]
+      parameters:
+        - { name: revisionId, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revisionId: { type: string, format: uuid }
+                  candidates:
+                    type: object
+                    description: per candidate - reached on at least one channel, still pending, or unreached (no receipt on any channel tried)
+                    properties: { total: { type: integer }, reached: { type: integer }, pending: { type: integer }, unreached: { type: integer } }
+                  byChannel:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        channel: { type: string, enum: [SMS, WHATSAPP] }
+                        purpose: { type: string, enum: [PRIMARY, FALLBACK] }
+                        status: { type: string, enum: [QUEUED, SENT, DELIVERED, PRESUMED_DROPPED, FAILED] }
+                        n: { type: integer }
+                  unreached: { type: array, items: { type: string }, description: up to 50 roll numbers }
+        '400': { description: revisionId is not a uuid }
+        '404': { description: Nothing published yet }
+  /departments/deliveries:
+    get:
+      tags: [Notifications]
+      summary: Department webhook deliveries per department and revision (status, attempts, next attempt, last error). Role CONTROLLER.
+      servers: [{ url: http://localhost:3006 }]
+      parameters:
+        - { name: departmentCode, in: query, required: false, schema: { type: string, example: DEPT-07 } }
+      responses:
+        '200': { description: '[{ id, departmentCode, revisionNo, status: PENDING|DELIVERED|FAILED, attempts, nextAttemptAt, lastError, deliveredAt }]' }
+  /alerts:
+    get:
+      tags: [Notifications]
+      summary: Alerts, newest first. SCANNING_OPERATOR sees scanning alerts only; CONTROLLER sees all (optionally ?audience=).
+      servers: [{ url: http://localhost:3006 }]
+      parameters:
+        - { name: audience, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: '[{ id, alertType, severity, audience, message, details, traceId, raisedAt }]' }
+        '403': { description: Other roles }
+  /dev/notifications/reset:
+    post:
+      tags: [Notifications]
+      summary: (dev) Delete notifications, deliveries and alerts (departments are kept)
+      servers: [{ url: http://localhost:3006 }]
+      parameters:
+        - { name: x-internal-token, in: header, required: true, schema: { type: string } }
+      responses:
+        '200': { description: '{ reset: true }' }
+  /messages:
+    post:
+      tags: [Simulators]
+      summary: (SMS / WhatsApp vendor) Send one message
+      description: |
+        De-duplicated by idempotencyKey (a repeat returns the same messageId and sends nothing).
+        More than `capacityPerSecond` requests in any sliding second answer 429. A share `dropRate`
+        (chosen by key hash) is accepted but never delivered and gets no receipt. The rest get a signed
+        receipt at `receiptUrl` after `receiptDelayMs`. Fault switches on `POST /admin/faults`
+        (capacityPerSecond, dropRate, receiptDelayMs, down); `POST /admin/reset`.
+      servers: [{ url: http://localhost:4003 }, { url: http://localhost:4004 }]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idempotencyKey, to, text, receiptUrl]
+              properties:
+                idempotencyKey: { type: string }
+                to: { type: string }
+                text: { type: string }
+                receiptUrl: { type: string }
+      responses:
+        '202': { description: '{ messageId }' }
+        '200': { description: '{ messageId, duplicate: true }' }
+        '429': { description: Over the vendor's rate }
+        '503': { description: Vendor down (fault switch) }
+  /admin/stats:
+    get:
+      tags: [Simulators]
+      summary: (SMS / WhatsApp vendor) accepted, duplicateKeys, rejected429, dropped, receiptsSent, maxInAnySecond, duplicateSends
+      servers: [{ url: http://localhost:4003 }, { url: http://localhost:4004 }]
+      security: []
+      responses:
+        '200': { description: Counters since the last reset }
+  /departments/{code}/notifications:
+    post:
+      tags: [Simulators]
+      summary: (department simulator) Receive a signed revision notification, verified as in events.md
+      description: |
+        Fault switch on `POST /admin/faults { department, downForMs }`: that department answers 503
+        until the shared clock passes now + downForMs (0 clears it). `POST /admin/reset`.
+      servers: [{ url: http://localhost:4005 }]
+      security: []
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string, example: DEPT-07 } }
+        - { name: X-PH-Timestamp, in: header, required: true, schema: { type: integer } }
+        - { name: X-PH-Signature, in: header, required: true, schema: { type: string } }
+        - { name: X-PH-Revision, in: header, required: false, schema: { type: integer } }
+        - { name: X-PH-Delivery, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "{ outcome: accepted } or { outcome: ignored } (revision already processed or older)" }
+        '401': { description: Stale timestamp or bad signature }
+        '503': { description: Department down (fault switch) }
+  /admin/received:
+    get:
+      tags: [Simulators]
+      summary: (department simulator) Revisions received per department, plus rejected / ignored / downErrors counts
+      servers: [{ url: http://localhost:4005 }]
+      security: []
+      responses:
+        '200': { description: OK }
   /orders:
     post:
       tags: [Gateway simulator]

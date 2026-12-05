@@ -4,8 +4,13 @@ The platform that takes a state recruitment exam from application to final selec
 centre allocation, admit cards, answer sheet scanning, scoring, answer key objections, result
 publication and notifications.
 
-> Status: foundation plus Scenario 1 (applications, exam fee payments, gateway simulator,
-> scenario runner). See the scenario table in [docs/solution.md](docs/solution.md).
+> Status: scenarios 1, 2, 4-7, 10-14 and 16 run and pass; see the scenario table in
+> [docs/solution.md](docs/solution.md).
+>
+> **Runs locally; no public deployment.** Everything runs on one machine with Docker Compose, and the
+> walkthrough is recorded against that local setup. Scale is shown with scaled-down runs (3,000 and
+> 20,000 candidates; 9 lakh for allocation), the k6 load test, and extrapolations whose assumptions
+> are written down in [docs/operations.md](docs/operations.md).
 
 ## One-command setup
 
@@ -15,9 +20,9 @@ Requires only Docker (with Compose v2). From a fresh clone:
 docker compose up --build
 ```
 
-This starts Postgres (one database and one login role per service), Redis, MinIO (with the
-`answer-sheets` and `admit-cards` buckets), the three services, one worker per service, and the
-web UI. Each service applies its own migrations on start.
+This starts Postgres (one database and one login role per service), Redis, MinIO, the six services
+and their workers, the simulators (payment gateway, scanning hub, SMS vendor, WhatsApp vendor, 40
+department endpoints) and the web UI. Each service applies its own migrations on start.
 
 | Component  | URL                                        |
 |------------|--------------------------------------------|
@@ -26,10 +31,14 @@ web UI. Each service applies its own migrations on start.
 | scoring    | http://localhost:3003/health               |
 | results    | http://localhost:3004/health               |
 | identity   | http://localhost:3005/health               |
+| notifications | http://localhost:3006/health            |
 | **web UI** | **http://localhost:8080** (all APIs under /api/<service>/) |
 | web        | http://localhost:8080                      |
 | payment gateway simulator | http://localhost:4001/admin/faults |
 | scanning hub simulator | http://localhost:4002/health |
+| SMS vendor simulator (100/s, ~2% silent drops) | http://localhost:4003/admin/stats |
+| WhatsApp vendor simulator (late receipts) | http://localhost:4004/admin/stats |
+| department endpoints simulator (40 departments) | http://localhost:4005/admin/received |
 | MinIO      | http://localhost:9001 (minioadmin / minioadmin) |
 
 ## Open the UI and log in
@@ -44,7 +53,7 @@ automatically by the `demo-seed` job (run it again any time: `docker compose run
 | Exam controller | `controller` | `Controller@2026` | allocation runs, admit card progress, result publication, demo clock, System health |
 | Finance | `finance` | `Finance@2026` | fees, refunds, invariant 1 check |
 | Subject expert | `expert` | `Expert@2026` | answer key versions, publish a revision, re-scoring processes |
-| Scanning operator | `scanner` | `Scanner@2026` | batches per hub, missing sheets, review queue |
+| Scanning operator | `scanner` | `Scanner@2026` | alerts (e.g. corrupt sheets), batches per hub, missing sheets, review queue |
 | Helpdesk | `helpdesk` | `Helpdesk@2026` | find a candidate: admit card status, why marks changed (no photo) |
 | Department | `department` | `Department@2026` | published result revisions |
 | Candidate (fee unpaid) | `candidate1` | `Candidate1@2026` | Asha Demo, DOB 1998-04-17: try the Pay button |
@@ -71,7 +80,7 @@ platform, so this command starts it if it is not already up.
 
 ```sh
 docker compose run --rm scenarios list
-docker compose run --rm scenarios run all --seed 42                # 1, 2, 4, 5, 6, 7, 10, 11, 12 in turn, then a summary
+docker compose run --rm scenarios run all --seed 42                # 1, 2, 4-7, 10-14, 16 in turn, then a summary
 docker compose run --rm scenarios run all --seed 42 --applicants 3000   # the same, quicker
 docker compose run --rm scenarios run 1 --seed 42
 docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
@@ -83,6 +92,9 @@ docker compose run --rm scenarios run 7 --seed 42                # hub upload br
 docker compose run --rm scenarios run 10 --seed 42               # revised key: re-score, re-normalise, explain
 docker compose run --rm scenarios run 11 --seed 42               # the same with a scoring worker killed mid-re-score
 docker compose run --rm scenarios run 12 --seed 42               # results live at the announced minute; scoring stopped
+docker compose run --rm scenarios run 13 --seed 42               # notify 20,000 candidates: SMS limit, drops, WhatsApp fallback
+docker compose run --rm scenarios run 14 --seed 42               # a department down for a simulated day gets every revision, in order
+docker compose run --rm scenarios run 16 --seed 42               # a corrupt sheet: others unaffected, scanning operator alerted
 # --applicants N overrides the size of any generated-data scenario
 ```
 
@@ -132,8 +144,9 @@ services/allocation Express API + worker, own Prisma schema and migrations
 services/scoring    Express API + worker, own Prisma schema and migrations
 services/results    Express API + worker: publication, revisions, result-day read model
 services/identity   Express API: logins, roles, access tokens
+services/notifications Express API + worker: SMS/WhatsApp notifications, department webhooks, alerts
 loadtest/           k6 script and runner for result lookups
-simulators/         payment gateway simulator (SMS, WhatsApp, scanning hub, department to come)
+simulators/         payment gateway, scanning hub, SMS / WhatsApp vendor, department endpoint simulators
 scenarios/          seeded scenario runner
 web/                React + Vite UI (one page per role) and the nginx proxy to every service
 docs/               solution, events, operations, OpenAPI
