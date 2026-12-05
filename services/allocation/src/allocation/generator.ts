@@ -1,0 +1,141 @@
+import { Rng, logger, uuidFromRng } from '@pariksha/shared';
+import type { Db } from '../db';
+import { DISTRICTS } from '../applications';
+
+/**
+ * DEMO AND SCALE DATA ONLY (dev route, ENABLE_DEV_ROUTES=true).
+ *
+ * Creates the 30 districts, the exam centres, and N applicants who are
+ * already ELIGIBLE, written in bulk straight into the allocation database.
+ * This deliberately bypasses the real application -> payment -> FeeSettled
+ * flow, which would take hours at 9 lakh applicants. Generated applicants are
+ * marked source = 'GENERATED' and have no fee record in payments.
+ *
+ * Everything comes from the seed, including applicant ids, so the same seed
+ * and size always produce exactly the same data.
+ */
+
+export interface GenerateOptions {
+  seed: number;
+  applicants: number;
+  centres?: number; // default 450
+  /** Delete previously generated applicants and deactivate the active run first. */
+  reset?: boolean;
+}
+
+const DISTRICT_NAMES = [
+  'Saptagiri Nagar', 'Kondapalli', 'Godavari Tir', 'Nallamala', 'Srikalahasti', 'Tungabhadra', 'Penna', 'Vamsadhara',
+  'Krishna Vihar', 'Seshachalam', 'Horsley Hills', 'Araku', 'Lepakshi', 'Gandikota', 'Belum', 'Kolleru', 'Pulicat',
+  'Simhachalam', 'Ahobilam', 'Mahanandi', 'Bhavani', 'Kailasagiri', 'Rushikonda', 'Undavalli', 'Amaravati Puram',
+  'Chandragiri', 'Talakona', 'Papikondalu', 'Mantralayam', 'Yaganti',
+];
+
+const INSERT_CHUNK = 10_000;
+const BASE_TIME = Date.parse('2026-10-01T00:00:00.000Z');
+const APPLICATION_WINDOW_MS = 30 * 24 * 60 * 60_000;
+
+export async function generateAllocationData(db: Db, opts: GenerateOptions) {
+  const started = Date.now();
+  const centreCount = opts.centres ?? 450;
+  const rng = new Rng(opts.seed);
+
+  // ---- districts and centres (upserted, so running twice is safe) ----
+  await db.$executeRaw`
+    INSERT INTO districts (code, name)
+    SELECT * FROM unnest(${DISTRICTS}::text[], ${DISTRICT_NAMES}::text[])
+    ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name`;
+
+  const centres = Array.from({ length: centreCount }, (_, i) => {
+    const seats = rng.int(20, 120) * 10; // 200..1,200
+    const groundFloorSeats = Math.max(20, Math.round(seats * (0.08 + rng.next() * 0.07))); // 8-15%
+    const scribeSlots = Math.max(2, Math.round(groundFloorSeats * 0.2));
+    return {
+      id: `C${String(i + 1).padStart(3, '0')}`,
+      districtCode: DISTRICTS[i % DISTRICTS.length],
+      seats,
+      groundFloorSeats,
+      scribeSlots,
+    };
+  });
+
+  // ---- applicants ----
+  // Some districts are far more popular than others (cities), so preference 1
+  // overflows in a few districts at full scale: that is what exercises
+  // preferences 2 and 3 and the outside-preference fallback.
+  const popularity = rng.sample(DISTRICTS, DISTRICTS.length).map((code, rank) => ({ code, weight: 1 / Math.pow(rank + 1, 0.7) }));
+  const pickWeighted = (pool: { code: string; weight: number }[]) => {
+    const total = pool.reduce((n, p) => n + p.weight, 0);
+    let x = rng.next() * total;
+    for (const p of pool) {
+      x -= p.weight;
+      if (x <= 0) return p;
+    }
+    return pool[pool.length - 1];
+  };
+
+  await db.$transaction(
+    async (tx) => {
+      if (opts.reset) {
+        await tx.$executeRaw`DELETE FROM applications WHERE source = 'GENERATED'`;
+      }
+      // Any data change invalidates the current allocation; a new run is needed.
+      await tx.allocationRun.updateMany({ where: { active: true }, data: { active: false } });
+
+      await tx.$executeRaw`
+        INSERT INTO centres (id, district_code, name)
+        SELECT id, d, 'Exam Centre ' || id FROM unnest(${centres.map((c) => c.id)}::text[], ${centres.map((c) => c.districtCode)}::text[]) AS t(id, d)
+        ON CONFLICT (id) DO UPDATE SET district_code = EXCLUDED.district_code`;
+      for (const shift of [1, 2, 3]) {
+        await tx.$executeRaw`
+          INSERT INTO centre_shifts (centre_id, shift, seats, ground_floor_seats, scribe_slots)
+          SELECT id, ${shift}::int, s, g, w
+            FROM unnest(${centres.map((c) => c.id)}::text[], ${centres.map((c) => c.seats)}::int[],
+                        ${centres.map((c) => c.groundFloorSeats)}::int[], ${centres.map((c) => c.scribeSlots)}::int[]) AS t(id, s, g, w)
+          ON CONFLICT (centre_id, shift) DO UPDATE
+            SET seats = EXCLUDED.seats, ground_floor_seats = EXCLUDED.ground_floor_seats, scribe_slots = EXCLUDED.scribe_slots`;
+      }
+
+      for (let start = 0; start < opts.applicants; start += INSERT_CHUNK) {
+        const n = Math.min(INSERT_CHUNK, opts.applicants - start);
+        const rows = Array.from({ length: n }, (_, k) => {
+          const i = start + k;
+          const first = pickWeighted(popularity);
+          const second = pickWeighted(popularity.filter((p) => p !== first));
+          const third = pickWeighted(popularity.filter((p) => p !== first && p !== second));
+          const groundFloor = rng.chance(0.025);
+          const appliedAt = new Date(BASE_TIME + rng.int(0, APPLICATION_WINDOW_MS / 1000) * 1000);
+          const waiver = rng.chance(0.2);
+          return {
+            id: uuidFromRng(rng),
+            key: `gen-${opts.seed}-${i}`,
+            name: `Candidate ${opts.seed}-${i}`,
+            dob: `${rng.int(1985, 2004)}-${String(rng.int(1, 12)).padStart(2, '0')}-${String(rng.int(1, 28)).padStart(2, '0')}`,
+            prefs: `{${first.code},${second.code},${third.code}}`,
+            groundFloor,
+            scribe: groundFloor && rng.chance(0.25),
+            waiver,
+            appliedAt,
+          };
+        });
+        await tx.$executeRaw`
+          INSERT INTO applications
+            (id, idempotency_key, name, date_of_birth, photo_key, district_prefs, needs_ground_floor, needs_scribe,
+             fee_waiver, applied_at, status, fee_status, fee_settled_at, source, updated_at)
+          SELECT id, k, nm, dob::date, 'photos/generated/' || id || '.jpg', prefs::text[], g, s,
+                 w, at, 'ELIGIBLE', CASE WHEN w THEN 'WAIVED' ELSE 'PAID' END, at + interval '1 hour', 'GENERATED', now()
+            FROM unnest(
+              ${rows.map((r) => r.id)}::uuid[], ${rows.map((r) => r.key)}::text[], ${rows.map((r) => r.name)}::text[],
+              ${rows.map((r) => r.dob)}::text[], ${rows.map((r) => r.prefs)}::text[], ${rows.map((r) => r.groundFloor)}::boolean[],
+              ${rows.map((r) => r.scribe)}::boolean[], ${rows.map((r) => r.waiver)}::boolean[], ${rows.map((r) => r.appliedAt)}::timestamp[]
+            ) AS t(id, k, nm, dob, prefs, g, s, w, at)
+          ON CONFLICT (idempotency_key) DO NOTHING`;
+      }
+    },
+    { timeout: 20 * 60_000 },
+  );
+
+  const capacity = centres.reduce((n, c) => n + c.seats, 0) * 3;
+  const summary = { seed: opts.seed, applicants: opts.applicants, centres: centreCount, totalSeats: capacity, ms: Date.now() - started };
+  logger.info('allocation demo data generated', summary);
+  return summary;
+}

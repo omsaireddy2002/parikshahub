@@ -1,16 +1,20 @@
-import { EVENT_TYPES, createRedis, logger, onShutdown, startClockSync, startEventConsumer } from '@pariksha/shared';
+import { UnrecoverableError } from 'bullmq';
+import { EVENT_TYPES, createRedis, createWorker, logger, onShutdown, startClockSync, startEventConsumer } from '@pariksha/shared';
+import { ALLOCATION_RUNS_QUEUE, createRunsQueue, requeueStrandedRuns, type RunJob } from './allocation/queue';
+import { executeRun } from './allocation/run';
 import { onFeeSettled } from './applications';
 import { prisma, type Tx } from './db';
 
 // Background worker for the allocation service: a separate process (same image,
 // different command) so it can be scaled, stopped or killed on its own.
-// It consumes this service's event inbox ("allocation.events").
+//  - "allocation.events": event inbox (FeeSettled -> application ELIGIBLE)
+//  - "allocation.runs":   allocation runs (bulk, one at a time)
 
 const redis = createRedis();
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 4);
 const stopClockSync = startClockSync(redis);
 
-const worker = startEventConsumer({
+const eventWorker = startEventConsumer({
   service: 'allocation',
   db: prisma,
   connection: redis,
@@ -23,10 +27,42 @@ const worker = startEventConsumer({
   },
 });
 
-logger.info('allocation worker started', { queue: worker.name, concurrency });
+/**
+ * Allocation runs. Concurrency 1 per worker (and an advisory lock in the
+ * database across workers). If this process is killed mid-run, BullMQ notices
+ * the job's lock has expired (lockDuration), marks it stalled and gives it to
+ * another worker; the half-done database transaction has already rolled back.
+ */
+const runsQueue = createRunsQueue(redis);
+const runWorker = createWorker<RunJob>(
+  ALLOCATION_RUNS_QUEUE,
+  redis,
+  async (job) => {
+    const outcome = await executeRun(prisma, job.data.runId);
+    if (outcome === 'failed') {
+      // The data cannot be allocated as it is: retrying gives the same answer.
+      throw new UnrecoverableError(`allocation run ${job.data.runId} failed; see its summary`);
+    }
+    return outcome;
+  },
+  { concurrency: 1, lockDuration: 60_000, maxStalledCount: 5 },
+);
+runWorker.on('failed', (job, err) => {
+  // Last attempt used up by crashes/errors: do not leave the run looking RUNNING forever.
+  if (job && job.attemptsMade >= (job.opts.attempts ?? 1) && !(err instanceof UnrecoverableError)) {
+    void prisma.allocationRun
+      .updateMany({ where: { id: job.data.runId, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'FAILED', summary: { error: err.message } } })
+      .catch((e) => logger.error('could not mark run failed', { e }));
+  }
+});
+
+void requeueStrandedRuns(prisma, runsQueue).then((n) => n > 0 && logger.info('re-enqueued stranded allocation runs', { count: n }));
+
+logger.info('allocation worker started', { queues: [eventWorker.name, ALLOCATION_RUNS_QUEUE], concurrency });
 
 onShutdown(async () => {
-  await worker.close();
+  await Promise.all([eventWorker.close(), runWorker.close()]);
+  await runsQueue.close();
   stopClockSync();
   await prisma.$disconnect();
   redis.disconnect();

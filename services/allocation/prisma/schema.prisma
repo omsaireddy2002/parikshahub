@@ -67,9 +67,109 @@ model Application {
   /// PAID or WAIVED, copied from the FeeSettled event.
   feeStatus        String?           @map("fee_status")
   feeSettledAt     DateTime?         @map("fee_settled_at")
+  /// API = submitted by an applicant; GENERATED = bulk demo/scale data (bypasses payments).
+  source           String            @default("API")
   createdAt        DateTime          @default(now()) @map("created_at")
   updatedAt        DateTime          @updatedAt @map("updated_at")
 
   @@index([status, appliedAt])
   @@map("applications")
+}
+
+// ---------------------------------------------------------------------------
+// Centres and seat allocation. Invariant 2: no centre/shift over capacity.
+// Invariant 3: each candidate holds exactly one seat; a re-run on the same
+// data gives exactly the same result.
+// ---------------------------------------------------------------------------
+
+model District {
+  code    String   @id // D01..D30
+  name    String
+  centres Centre[]
+
+  @@map("districts")
+}
+
+model Centre {
+  id           String        @id // C001..C450
+  districtCode String        @map("district_code")
+  district     District      @relation(fields: [districtCode], references: [code])
+  name         String
+  shifts       CentreShift[]
+
+  @@index([districtCode])
+  @@map("centres")
+}
+
+/// Capacity of one centre in one shift (1..3).
+/// Seat numbers 1..groundFloorSeats are on the ground floor.
+model CentreShift {
+  centreId         String           @map("centre_id")
+  centre           Centre           @relation(fields: [centreId], references: [id])
+  shift            Int
+  seats            Int
+  groundFloorSeats Int              @map("ground_floor_seats")
+  scribeSlots      Int              @map("scribe_slots")
+  allocations      SeatAllocation[]
+
+  @@id([centreId, shift])
+  @@map("centre_shifts")
+}
+
+enum AllocationRunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+/// One execution of the allocation algorithm over a snapshot. At most one run
+/// is `active` (partial unique index in the migration): that is the allocation
+/// everyone sees.
+model AllocationRun {
+  id                     String              @id @default(uuid()) @db.Uuid
+  status                 AllocationRunStatus
+  active                 Boolean             @default(false)
+  attempts               Int                 @default(0)
+  requestedAt            DateTime            @map("requested_at")
+  startedAt              DateTime?           @map("started_at")
+  completedAt            DateTime?           @map("completed_at")
+  /// The moment the snapshot was read (controllable clock).
+  snapshotAt             DateTime?           @map("snapshot_at")
+  inputHash              String?             @map("input_hash")
+  resultHash             String?             @map("result_hash")
+  eligibleCount          Int?                @map("eligible_count")
+  allocatedCount         Int?                @map("allocated_count")
+  outsidePreferenceCount Int?                @map("outside_preference_count")
+  accessibilityCount     Int?                @map("accessibility_count")
+  /// Per-district fill and per-preference counts (COMPLETED), or the failure report (FAILED).
+  summary                Json?
+  allocations            SeatAllocation[]
+
+  @@map("allocation_runs")
+}
+
+/// One candidate's seat in one run. The two unique keys are the database's
+/// last line of defence: one seat per applicant per run, one applicant per
+/// seat per run. seat_number >= 1 is a CHECK constraint; seat_number <= the
+/// centre/shift capacity is verified in the same transaction that inserts the
+/// run (see src/allocation/run.ts).
+model SeatAllocation {
+  runId             String        @map("run_id") @db.Uuid
+  run               AllocationRun @relation(fields: [runId], references: [id])
+  applicantId       String        @map("applicant_id") @db.Uuid
+  centreId          String        @map("centre_id")
+  shift             Int
+  centreShift       CentreShift   @relation(fields: [centreId, shift], references: [centreId, shift])
+  seatNumber        Int           @map("seat_number")
+  districtCode      String        @map("district_code")
+  /// 1, 2 or 3; null when the seat is outside all three preferences.
+  preferenceRank    Int?          @map("preference_rank")
+  needsGroundFloor  Boolean       @map("needs_ground_floor")
+  needsScribe       Boolean       @map("needs_scribe")
+
+  @@id([runId, applicantId])
+  @@unique([runId, centreId, shift, seatNumber])
+  @@index([applicantId])
+  @@map("seat_allocations")
 }
