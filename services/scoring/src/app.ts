@@ -5,6 +5,7 @@ import { checkScoringInvariants } from './invariants';
 import { keyEntries, publishKey } from './keys';
 import { marksChanges } from './marks';
 import { rescoreCounts } from './process';
+import { publicationReadiness } from './readiness';
 import type { ScoringQueues } from './queues';
 import { currentRosterRun } from './roster';
 import { batchStatus, createBatch, uploadSheet } from './scan';
@@ -153,6 +154,15 @@ export function createScoringApp(opts: { db: Db; redis: Redis; storage: SheetSto
         ]);
         const sheets = Object.fromEntries(byStatus.map((r) => [r.status, r._count]));
         res.json({ sheets, totalSheets: byStatus.reduce((n, r) => n + r._count, 0), conflicts, batches, scoresPerKey: perKey });
+      });
+
+      /** Is this normalisation version fit to publish? (results calls this before scheduling) */
+      app.get('/internal/readiness', requireInternalToken, async (req, res) => {
+        const id = String(req.query.normalisationVersionId ?? '');
+        if (!UUID.test(id)) return void res.status(400).json({ error: 'normalisationVersionId (uuid) is required' });
+        const r = await publicationReadiness(db, id);
+        if (!r) return void res.status(404).json({ error: 'no such normalisation version' });
+        res.json(r);
       });
 
       app.get('/internal/invariants', requireInternalToken, async (req, res) => {

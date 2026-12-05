@@ -15,6 +15,9 @@ import { keyEntries, latestKey } from './keys';
 import { normalise } from './normalise';
 import { RESCORE_CHUNKS, enqueueNormalise, enqueueRescoreChunks, type ScoringQueues } from './queues';
 import { scoreSheet } from './rules';
+import { randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { SNAPSHOTS_BUCKET, sha256Hex, type SheetStorage } from './storage';
 
 /**
  * The re-scoring process manager (Scenarios 10 and 11).
@@ -145,7 +148,7 @@ export async function onShiftRescored(event: EventEnvelope, _tx: Tx, queues: Sco
  * a time (advisory lock). On success every NORMALISING process whose key is
  * still the latest for its shift becomes DONE with the new version.
  */
-export async function runNormalisation(db: Db, processId: string): Promise<'done' | 'waiting' | 'skipped'> {
+export async function runNormalisation(db: Db, processId: string, storage: SheetStorage): Promise<'done' | 'waiting' | 'skipped'> {
   const proc = await db.rescoreProcess.findUnique({ where: { id: processId } });
   if (!proc || proc.status !== 'NORMALISING') return 'skipped';
 
@@ -167,17 +170,35 @@ export async function runNormalisation(db: Db, processId: string): Promise<'done
         keys.set(shift, key);
       }
 
-      const marks = await tx.$queryRaw<{ id: bigint; sheet_id: string; applicant_id: string; shift: number; quarters: number }[]>`
-        SELECT x.id, x.sheet_id, x.applicant_id::text, x.shift, x.quarters
+      const marks = await tx.$queryRaw<{ id: bigint; sheet_id: string; applicant_id: string; shift: number; quarters: number; wrong: number }[]>`
+        SELECT x.id, x.sheet_id, x.applicant_id::text, x.shift, x.quarters, x.wrong
           FROM scores x JOIN sheets s ON s.sheet_id = x.sheet_id
          WHERE s.status = 'SCORABLE' AND x.key_version_id = ANY(${[...keys.values()].map((k) => k.id)}::uuid[])`;
       const result = normalise(marks.map((m) => ({ applicantId: m.applicant_id, shift: m.shift, quarters: m.quarters })));
       const reviewPending = await tx.sheet.count({ where: { status: { in: ['REVIEW', 'RECEIVED'] } } });
       const last = await tx.normalisationVersion.findFirst({ orderBy: { version: 'desc' }, select: { version: true } });
       const keyVersionIds = Object.fromEntries([...keys.entries()].map(([s, k]) => [String(s), k.id]));
+      // The marks travel to results as a snapshot file in object storage, written
+      // BEFORE this transaction commits: if the commit fails the file is an
+      // unreferenced orphan; the event never points at a file that does not exist.
+      const versionId = randomUUID();
+      const versionNo = (last?.version ?? 0) + 1;
+      const byApplicantForSnapshot = new Map(marks.map((m) => [m.applicant_id, m]));
+      const snapshot = gzipSync(
+        result.marks
+          .map((m) => {
+            const src = byApplicantForSnapshot.get(m.applicantId)!;
+            return JSON.stringify({ applicantId: m.applicantId, shift: m.shift, rawQuarters: m.quarters, normalisedHundredths: m.normalisedHundredths, wrong: src.wrong, sheetId: src.sheet_id });
+          })
+          .join('\n') + '\n',
+      );
+      const snapshotKey = `v${versionNo}-${versionId}.ndjson.gz`;
+      await storage.putSnapshot(snapshotKey, snapshot);
+
       const version = await tx.normalisationVersion.create({
         data: {
-          version: (last?.version ?? 0) + 1,
+          id: versionId,
+          version: versionNo,
           keyVersionIds,
           shiftStats: result.shiftStats as unknown as object,
           overallN: result.overall.n,
@@ -209,6 +230,9 @@ export async function runNormalisation(db: Db, processId: string): Promise<'done
         version: version.version,
         keyVersionIds,
         candidates: result.marks.length,
+        snapshotBucket: SNAPSHOTS_BUCKET,
+        snapshotKey,
+        snapshotSha256: sha256Hex(snapshot),
         completedAt: version.createdAt.toISOString(),
       };
       await writeOutbox(tx, createEvent({ type: EVENT_TYPES.NormalisationCompleted, version: 1, producer: 'scoring', payload }));

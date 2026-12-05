@@ -70,7 +70,7 @@ describe('re-scoring process', () => {
     const p1 = await publishAndStart(keyFor(1), 'provisional');
     await allChunks(p1.id);
     await checkRescoreComplete(prisma, p1.id);
-    expect(await runNormalisation(prisma, p1.id)).toBe('done');
+    expect(await runNormalisation(prisma, p1.id, storage)).toBe('done');
 
     const revised = keyFor(1).map((e) =>
       e.q === 10 ? { q: 10, accepted: [...e.accepted, e.accepted[0] === 'A' ? 'B' : 'A'].sort() } : e.q === 40 ? { q: 40, dropped: true } : e,
@@ -79,7 +79,7 @@ describe('re-scoring process', () => {
     await allChunks(p2.id);
     await checkRescoreComplete(prisma, p2.id);
     // Two normalisation jobs at once (two workers): exactly one new version.
-    const outcomes = await Promise.all([runNormalisation(prisma, p2.id), runNormalisation(prisma, p2.id)]);
+    const outcomes = await Promise.all([runNormalisation(prisma, p2.id, storage), runNormalisation(prisma, p2.id, storage)]);
     expect(outcomes.sort()).toEqual(['done', 'skipped']);
     expect(await prisma.normalisationVersion.count()).toBe(2);
     expect((await prisma.rescoreProcess.findUniqueOrThrow({ where: { id: p2.id } })).status).toBe('DONE');

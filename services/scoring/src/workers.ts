@@ -52,7 +52,7 @@ export function startScoringConsumers(
     if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) void failProcess(db, job.data.processId, 'RESCORING', err.message);
   });
 
-  const normaliseWorker = createWorker<NormaliseJob>(names.normalise, redis, (job) => runNormalisation(db, job.data.processId), {
+  const normaliseWorker = createWorker<NormaliseJob>(names.normalise, redis, (job) => runNormalisation(db, job.data.processId, deps.storage), {
     concurrency: 1,
     lockDuration: 120_000,
   });

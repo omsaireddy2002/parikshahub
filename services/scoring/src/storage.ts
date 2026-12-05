@@ -8,6 +8,8 @@ import { Client } from 'minio';
  */
 
 export const SHEETS_BUCKET = 'answer-sheets';
+/** Normalisation snapshots handed to results (one gzipped NDJSON file per version). */
+export const SNAPSHOTS_BUCKET = 'normalisation-snapshots';
 const REGION = 'us-east-1';
 
 export function sha256Hex(bytes: Buffer): string {
@@ -30,7 +32,13 @@ export class SheetStorage {
   }
 
   async ensureBucket(): Promise<void> {
-    if (!(await this.client.bucketExists(SHEETS_BUCKET))) await this.client.makeBucket(SHEETS_BUCKET, REGION);
+    for (const bucket of [SHEETS_BUCKET, SNAPSHOTS_BUCKET]) {
+      if (!(await this.client.bucketExists(bucket))) await this.client.makeBucket(bucket, REGION);
+    }
+  }
+
+  async putSnapshot(key: string, bytes: Buffer): Promise<void> {
+    await this.client.putObject(SNAPSHOTS_BUCKET, key, bytes, bytes.length, { 'Content-Type': 'application/gzip' });
   }
 
   static imageKey(contentHash: string): string {
