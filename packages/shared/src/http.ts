@@ -1,5 +1,6 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type Redis from 'ioredis';
+import { allow } from './auth';
 import { clockRouter, devRoutesEnabled } from './clock';
 import type { TransactionalClient } from './db';
 import { createEvent } from './events';
@@ -23,8 +24,11 @@ export function createServiceApp(opts: {
   registerRoutes?: (app: Express) => void;
   /** Largest JSON body accepted (default 1 MB; scoring's 20,000-sheet manifests need more). */
   jsonLimit?: string;
+  /** Number of trusted proxy hops in front (so req.ip is the client, from X-Forwarded-For). */
+  trustProxy?: number;
 }): Express {
   const app = express();
+  if (opts.trustProxy) app.set('trust proxy', opts.trustProxy);
   // Keep the exact request bytes: signatures (e.g. gateway callbacks) are
   // computed over the raw body, not over re-serialised JSON.
   app.use(
@@ -55,8 +59,10 @@ export function createServiceApp(opts: {
   });
 
   if (devRoutesEnabled()) {
+    // The demo clock may be moved by the internal token or a CONTROLLER (the UI's demo panel).
+    app.use('/admin/clock', allow('CONTROLLER'));
     app.use(clockRouter(opts.redis));
-    app.post('/dev/ping', async (_req, res) => {
+    app.post('/dev/ping', requireInternalToken, async (_req, res) => {
       const event = createEvent({ type: 'system.ping', version: 1, producer: opts.service, payload: {} });
       await opts.db.$transaction((tx) => writeOutbox(tx, event));
       res.status(202).json({ eventId: event.eventId, traceId: event.traceId });
