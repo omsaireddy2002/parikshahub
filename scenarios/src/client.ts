@@ -56,6 +56,22 @@ export class Client {
   getApplication(id: string) {
     return this.call('GET', `${this.urls.allocation}/applications/${id}`);
   }
+  getSeat(id: string) {
+    return this.call('GET', `${this.urls.allocation}/applications/${id}/allocation`);
+  }
+  /** Dev route: bulk demo data (centres + ELIGIBLE applicants), bypassing payments. */
+  seedAllocationData(body: { seed: number; applicants: number; centres?: number; reset?: boolean }) {
+    return this.call('POST', `${this.urls.allocation}/dev/allocation/seed`, body, { timeoutMs: 30 * 60_000 });
+  }
+  startAllocationRun() {
+    return this.call('POST', `${this.urls.allocation}/allocation/runs`);
+  }
+  getAllocationRun(runId: string) {
+    return this.call('GET', `${this.urls.allocation}/allocation/runs/${runId}`);
+  }
+  allocationInvariants() {
+    return this.call('GET', `${this.urls.allocation}/internal/invariants`, undefined, { headers: { 'x-internal-token': this.urls.internalToken } });
+  }
 
   // ---- payments ----
   pay(applicantId: string) {

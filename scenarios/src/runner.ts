@@ -4,15 +4,31 @@ import { checkInvariants } from './invariants';
 import { Rng } from './random';
 import { Report } from './report';
 import * as scenario1 from './scenarios/scenario1';
+import * as scenario2 from './scenarios/scenario2';
+
+export interface RunOptions {
+  /** 'small' (default) for quick runs and tests; 'full' for the brief's 9 lakh applicants. */
+  scale: 'small' | 'full';
+}
+
+export interface ScenarioContext {
+  client: Client;
+  rng: Rng;
+  report: Report;
+  runId: string;
+  seed: number;
+  options: RunOptions;
+}
 
 interface Scenario {
   title: string;
-  run(ctx: { client: Client; rng: Rng; report: Report; runId: string }): Promise<void>;
+  run(ctx: ScenarioContext): Promise<void>;
 }
 
 /** Scenario number (as in the brief) -> implementation. */
 export const SCENARIOS: Record<number, Scenario> = {
   1: scenario1,
+  2: scenario2,
 };
 
 export interface RunResult {
@@ -32,7 +48,12 @@ export interface RunResult {
  * runs against the same system (it is part of each idempotency key), so the
  * same seed can be run again and again.
  */
-export async function runScenario(scenario: number, seed: number, urls: Endpoints = endpointsFromEnv()): Promise<RunResult> {
+export async function runScenario(
+  scenario: number,
+  seed: number,
+  options: RunOptions = { scale: 'small' },
+  urls: Endpoints = endpointsFromEnv(),
+): Promise<RunResult> {
   const impl = SCENARIOS[scenario];
   if (!impl) throw new Error(`unknown scenario ${scenario}; available: ${Object.keys(SCENARIOS).join(', ')}`);
 
@@ -45,7 +66,7 @@ export async function runScenario(scenario: number, seed: number, urls: Endpoint
   await client.resetClock();
   await client.setGatewayFaults({});
   try {
-    await impl.run({ client, rng: new Rng(seed), report, runId });
+    await impl.run({ client, rng: new Rng(seed), report, runId, seed, options });
   } catch (err) {
     report.step('scenario ran to completion', false, (err as Error).message);
   } finally {

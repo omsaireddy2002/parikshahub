@@ -3,7 +3,7 @@ import { SCENARIOS, runScenario } from './runner';
 
 /**
  * Usage:
- *   scenarios run <number> [--seed <n>]
+ *   scenarios run <number> [--seed <n>] [--scale small|full]
  *   scenarios list
  *
  * In Docker:  docker compose run --rm scenarios run 1 --seed 42
@@ -15,12 +15,12 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'list' || !command) {
     console.log('Available scenarios:');
     for (const [n, s] of Object.entries(SCENARIOS)) console.log(`  ${n}  ${s.title}`);
-    if (!command) console.log('\nUsage: scenarios run <number> [--seed <n>]');
+    if (!command) console.log('\nUsage: scenarios run <number> [--seed <n>] [--scale small|full]');
     return command ? 0 : 1;
   }
 
   if (command !== 'run') {
-    console.error(`unknown command "${command}". Usage: scenarios run <number> [--seed <n>]`);
+    console.error(`unknown command "${command}". Usage: scenarios run <number> [--seed <n>] [--scale small|full]`);
     return 1;
   }
 
@@ -28,13 +28,20 @@ async function main(argv: string[]): Promise<number> {
   const seedIndex = rest.indexOf('--seed');
   const seed = seedIndex >= 0 ? Number(rest[seedIndex + 1]) : 1;
   if (!Number.isInteger(scenario) || !Number.isInteger(seed)) {
-    console.error('Usage: scenarios run <number> [--seed <n>]');
+    console.error('Usage: scenarios run <number> [--seed <n>] [--scale small|full]');
     return 1;
   }
 
-  const result = await runScenario(scenario, seed);
+  const scaleIndex = rest.indexOf('--scale');
+  const scale = scaleIndex >= 0 ? rest[scaleIndex + 1] : 'small';
+  if (scale !== 'small' && scale !== 'full') {
+    console.error('--scale must be small or full');
+    return 1;
+  }
+
+  const result = await runScenario(scenario, seed, { scale });
   console.log(`Scenario ${scenario}: ${SCENARIOS[scenario].title}`);
-  console.log(`seed=${seed} run=${result.runId} trace=${result.traceId}`);
+  console.log(`seed=${seed} scale=${scale} run=${result.runId} trace=${result.traceId}`);
   console.log(`(follow this run in the logs: docker compose logs | grep ${result.traceId})`);
   result.report.print();
   return result.report.passed ? 0 : 1;

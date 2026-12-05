@@ -1,6 +1,6 @@
-import { waitFor, type Client } from '../client';
-import { makeApplicant, type Rng } from '../random';
-import type { Report } from '../report';
+import { waitFor } from '../client';
+import { makeApplicant } from '../random';
+import type { ScenarioContext } from '../runner';
 
 /**
  * Scenario 1: "An applicant pays. The gateway times out, then sends the
@@ -16,7 +16,7 @@ export const title = 'Payment: gateway timeouts, duplicate and late callbacks, r
 
 const HOUR = 60 * 60_000;
 
-export async function run(ctx: { client: Client; rng: Rng; report: Report; runId: string }): Promise<void> {
+export async function run(ctx: ScenarioContext): Promise<void> {
   const { client, rng, report } = ctx;
   let applicantNo = 0;
 
