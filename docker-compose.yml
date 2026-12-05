@@ -206,6 +206,9 @@ services:
     command: ["npm", "run", "start:admit-card-worker"]
     deploy:
       replicas: 2
+    # On stop/scale-down the worker finishes its in-flight chunk (about 10-20 s) before exiting,
+    # instead of being SIGKILLed after Docker's default 10 s and left for stalled-job recovery.
+    stop_grace_period: 45s
     environment:
       <<: [*app-env, *cards-env]
       SERVICE_NAME: admit-card-worker
