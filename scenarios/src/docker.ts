@@ -46,6 +46,12 @@ export async function killContainer(id: string): Promise<void> {
   if (res.status !== 204) throw new Error(`docker kill failed: ${res.status} ${res.body}`);
 }
 
+/** Graceful stop (SIGTERM, then SIGKILL after 10 s), like taking a service down. */
+export async function stopContainer(id: string): Promise<void> {
+  const res = await request('POST', `/containers/${id}/stop?t=10`);
+  if (res.status !== 204 && res.status !== 304) throw new Error(`docker stop failed: ${res.status} ${res.body}`);
+}
+
 export async function startContainer(id: string): Promise<void> {
   const res = await request('POST', `/containers/${id}/start`);
   if (res.status !== 204 && res.status !== 304) throw new Error(`docker start failed: ${res.status} ${res.body}`);

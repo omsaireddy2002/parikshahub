@@ -46,6 +46,15 @@ export async function checkInvariants(client: Client, report: Report): Promise<v
     }
   }
 
+  const results = await client.resultsInvariants();
+  if (results.status !== 200) {
+    report.invariant('I6/I7 results invariants endpoint reachable', false, results);
+  } else {
+    for (const c of results.body.checks as { name: string; passed: boolean; violations: unknown[] }[]) {
+      report.invariant(`[results] ${c.name}`, c.passed, c.violations.slice(0, 5));
+    }
+  }
+
   const ledger = await client.gatewayLedger();
   const customers = (ledger.body?.customers ?? []) as {
     customerRef: string;

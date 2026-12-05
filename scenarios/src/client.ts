@@ -8,6 +8,7 @@ export interface Endpoints {
   payments: string;
   allocation: string;
   scoring: string;
+  results: string;
   gateway: string;
   hub: string;
   internalToken: string;
@@ -18,6 +19,7 @@ export function endpointsFromEnv(): Endpoints {
     payments: process.env.PAYMENTS_URL ?? 'http://localhost:3001',
     allocation: process.env.ALLOCATION_URL ?? 'http://localhost:3002',
     scoring: process.env.SCORING_URL ?? 'http://localhost:3003',
+    results: process.env.RESULTS_URL ?? 'http://localhost:3004',
     gateway: process.env.GATEWAY_URL ?? 'http://localhost:4001',
     hub: process.env.HUB_URL ?? 'http://localhost:4002',
     internalToken: process.env.INTERNAL_TOKEN ?? 'dev-internal-token',
@@ -49,7 +51,8 @@ export class Client {
       return { status: res.status, timedOut: false, body: text ? JSON.parse(text) : null };
     } catch (err) {
       if ((err as Error).name === 'TimeoutError') return { status: 0, timedOut: true, body: null };
-      throw err;
+      // A service that is down (connection refused) is a result to report, not a crash of the runner.
+      return { status: 0, timedOut: false, body: { error: (err as Error).message, cause: String((err as { cause?: unknown }).cause ?? '') } };
     }
   }
 
@@ -157,6 +160,46 @@ export class Client {
   }
   scoringInvariants(checkObjects = false) {
     return this.internal('GET', `${this.urls.scoring}/internal/invariants${checkObjects ? '?checkObjects=true' : ''}`, undefined, 10 * 60_000);
+  }
+
+  // ---- results ----
+  resultsReset() {
+    return this.call('POST', `${this.urls.results}/dev/results/reset`);
+  }
+  resultsNormalisation(id: string) {
+    return this.internal('GET', `${this.urls.results}/internal/normalisations/${id}`);
+  }
+  schedulePublication(normalisationVersionId: string, announcedAt: string) {
+    return this.internal('POST', `${this.urls.results}/publications`, { normalisationVersionId, announcedAt });
+  }
+  publishRevision(normalisationVersionId: string, reason: string, liveFrom?: string) {
+    return this.internal('POST', `${this.urls.results}/publications/current/revisions`, { normalisationVersionId, reason, liveFrom });
+  }
+  currentPublication() {
+    return this.call('GET', `${this.urls.results}/publications/current`);
+  }
+  resultsSample(n: number) {
+    return this.internal('GET', `${this.urls.results}/internal/results/sample?n=${n}`);
+  }
+  lookupResult(rollNumber: string, dateOfBirth: string) {
+    return this.call('POST', `${this.urls.results}/results/lookup`, { rollNumber, dateOfBirth });
+  }
+  resultsInvariants() {
+    return this.internal('GET', `${this.urls.results}/internal/invariants`, undefined, 10 * 60_000);
+  }
+  async allRevisionRows(revisionId: string) {
+    const rows: any[] = [];
+    let after = 0;
+    for (;;) {
+      const page = await this.internal('GET', `${this.urls.results}/internal/revisions/${revisionId}/rows?afterRank=${after}&limit=10000`);
+      rows.push(...page.body.rows);
+      if (!page.body.next) break;
+      after = page.body.next;
+    }
+    return rows;
+  }
+  setClock(nowIso: string) {
+    return this.call('POST', `${this.urls.payments}/admin/clock`, { now: nowIso });
   }
 
   // ---- scanning hub simulator ----
