@@ -291,6 +291,44 @@ gets another seat number (to free a ground-floor seat). The same transaction als
 AllocationCompleted (the derived run; its consumer reissues only the moved candidates' cards, on the
 urgent queue) and SeatsAssigned (the derived run's whole roster, for scoring).
 
+### ObjectionFiled v1
+
+| | |
+|---|---|
+| Producer | scoring, in the transaction that stores a candidate's new objections (Scenario 9) |
+| Consumers | payments: one OBJECTION fee per question, reference `{keyVersionId}:{question}`, ₹100 (unique per applicant + purpose + reference) |
+| Queue | `payments.events` |
+
+```json
+{ "applicantId": "…", "keyVersionId": "…", "shift": 2, "questions": [12, 47], "filedAt": "…" }
+```
+
+Only questions newly filed are listed (filing the same question again changes nothing).
+
+### ObjectionPaid v1
+
+| | |
+|---|---|
+| Producer | payments, in the transaction that settles an objection fee (instead of FeeSettled, which means "exam fee paid") |
+| Consumers | scoring: marks the objection paid |
+| Queue | `scoring.events` |
+
+```json
+{ "applicantId": "…", "keyVersionId": "…", "question": 47, "amountPaise": 10000, "gatewayTxnId": "…", "paidAt": "…" }
+```
+
+### ObjectionDecided v1
+
+| | |
+|---|---|
+| Producer | scoring, in the transaction that records the subject expert's (final) decision on one question |
+| Consumers | payments: records it; if UPHELD, one OBJECTION_UPHELD refund for every PAID fee on that question (a fee paid later is refunded when it settles) |
+| Queue | `payments.events` |
+
+```json
+{ "keyVersionId": "…", "shift": 2, "question": 47, "decision": "UPHELD", "decidedAt": "…" }
+```
+
 ### system.ping v1
 
 Smoke test of the event path (`POST /dev/ping`, dev only). Producer: any service. Consumers: all.
@@ -303,7 +341,7 @@ Payload: `{}`.
 | `payments.events` | outbox relays | payments-worker | events for payments | `WORKER_CONCURRENCY` (4) |
 | `allocation.events` | outbox relays | allocation-worker | events for allocation | 4 |
 | `scoring.events` | outbox relays | scoring-worker | events for scoring | 4 |
-| `payments.maintenance` | BullMQ job schedulers | payments-worker | `reconcile` every 30s, `refunds` every 10s | 1 |
+| `payments.maintenance` | BullMQ job schedulers | payments-worker | `reconcile` every 30s, `refunds` every 10s (drains in batches of 50, up to 5,000 per job; exam fee extra charges and upheld objections alike) | 1 |
 | `allocation.runs` | allocation API (`POST /allocation/runs`, `POST /allocation/cancellations`) | allocation-worker | `allocate` `{ runId }`, priority BULK, jobId = runId; `cancel` `{ cancellationId }`, priority URGENT, jobId `cancel-{id}` | 1 (plus a DB advisory lock across workers) |
 | `admit-cards.bulk` | allocation-worker (after AllocationCompleted), sweeper | admit-card-worker | `chunk` `{ batchId, chunkNo }`, jobId `{batchId}-{chunkNo}`, 200 cards per chunk | `CARD_WORKER_CONCURRENCY` (2) per process, 4 cards in parallel per job |
 | `admit-cards.urgent` | allocation API (photo change), AllocationCompleted consumer for a CANCELLATION run, sweeper | admit-card-worker | `card` `{ cardId }`, jobId `card-{cardId}` | 1 reserved slot per process |

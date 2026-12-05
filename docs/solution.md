@@ -128,6 +128,10 @@ page, result lookup (roll number + date of birth, rate limited), published answe
 | A centre cancels three days before the exam (Scenario 3): re-run the allocation? | No. A full re-run on the changed data re-orders everyone, so thousands of candidates far from that centre would get new seats and new cards three days before the exam, which is exactly "disturbing anyone else". A cancellation is an incremental, deterministic derivation (DR31): the affected candidates, in the allocation's own order, into seats that are still free; everyone else keeps their exact seat. Re-deriving from the same previous run and the same cancellation gives the identical result (checked by `POST /internal/allocation/cancellations/:id/rederive`). |
 | A moved candidate needs a ground-floor seat, but every ground-floor seat is taken | Ground-floor seats are numbers 1..N and the allocation hands them out in order, so in a busy centre they are taken, mostly by candidates who do not need them. Leaving the candidate without a seat breaks a hard constraint; a full re-run breaks "nobody else". Decision: the holder of the highest-numbered ground-floor seat who does not need it moves to the next free seat in the SAME centre and shift (only the seat number changes), gets a new card and a notice. In Scenario 3 at 20,000 candidates this touched 18 people for 848 moved. |
 | Moved candidates: keep their shift? | Yes when possible: inside each district the candidate's own shift is tried first, so their exam date and time do not change; another shift only if that shift is full there. |
+| Who owns objections, who owns their money? | Scoring owns objections and decisions (they are about key versions, questions and the roster's shifts); payments owns the ₹100 and its refund, reusing the exam fee design: a fee with purpose OBJECTION and reference `{keyVersionId}:{question}`, unique per (applicant, purpose, reference), the same pay flow, callback idempotency and reconciliation. They talk only through events (ObjectionFiled, ObjectionPaid, ObjectionDecided). |
+| When may the expert decide, and can a decision change? | Only after the objection window closes (deadline on the provisional key, shared clock; default 3 days), so every objection on a question is judged together. Decisions are final: the same decision again is a harmless repeat, a different one is refused. The decision applies to every objection on that question, paid or not; only paid ones are refunded. |
+| A payment completes after its question was already upheld (late callback) | Refunded when it settles: payments keeps its own copy of every decision, and settling an objection fee checks it in the same transaction. Rejected questions are never refunded. |
+| Objection payment vs exam fee events | A separate event, ObjectionPaid, not FeeSettled: allocation's FeeSettled consumer means "exam fee paid, make the applicant eligible", and an objection must never be mistaken for that. |
 | Accessibility that cannot be met anywhere | The whole run fails with a report listing who could not be placed and why. An operator must add capacity (e.g. ground-floor seats) and re-run. |
 
 ## 3. Architecture diagram
@@ -402,6 +406,30 @@ consumer in every card worker (DR used by Scenario 5). *Trade-off:* the moved ca
 the seat a full re-run would have given them (the free seats left are what they get), and in a nearly
 full system they may end up outside their preferences, which the summary reports.
 
+**DR32. Objection refunds are exactly-once by construction.** An upheld objection's refund is a row in
+`refunds` with kind OBJECTION_UPHELD; a partial unique index allows one per fee, and the existing unique
+gateway transaction id allows one per charge, so the decision consumer, a repeated decision event and a
+late capture can all try to create it and only one row exists. The refund worker sends it with the
+refund id as the gateway's idempotency key and records REFUNDED in the same transaction; a worker killed
+after the gateway refunded but before committing leaves the row REQUESTED, and the retry gets the
+same refund back from the gateway (tested, and in Scenario 9 a real container kill). The worker drains
+the backlog in batches of 50 (up to 5,000 per scheduled job). Invariant 1's checks now also say: every
+paid objection on an upheld question has exactly one refund, none on a rejected one, and the kept
+payment is refunded only for an upheld objection. The gateway simulator's ledger, grouped per payable
+item (customer reference `{applicantId}/{reference}` for objections), is checked independently.
+
+**DR33. Invariants 2, 3 and 4 are also tested with random action sequences (fast-check).** Allocation:
+random sequences of applications becoming eligible, full runs, re-runs, centre cancellations (whole
+centre or one shift) and photo updates, on tight capacities, against the real database code; after
+every action the service's own invariant checks must pass, a re-run on unchanged data must give the
+identical hashes, and a cancellation must leave every unaffected seat exactly as it was. Scoring intake:
+random sequences of batch creation (and re-creation), uploads, re-uploads, three-way concurrent uploads,
+same barcode with different content, ingestion retries (also concurrent) and scoring runs (twice at
+once), against the real code, Postgres and MinIO; afterwards every uploaded sheet is stored exactly once
+with its image, none lost, none scored twice for a key, every conflict flagged and the first copy kept.
+Seeds are fixed and printed (`PROPERTY_SEED`); the suite runs 12 and 10 sequences, and
+`PROPERTY_RUNS=500` runs more.
+
 ## 6. Scenario status
 
 | # | Scenario | Status | Test | Runner |
@@ -414,7 +442,7 @@ full system they may end up outside their preferences, which the summary reports
 | 6 | Thousands of status requests during generation | Passes | same | `run 6` |
 | 7 | Hub upload breaks and resumes; same batch uploaded twice (also concurrently) | Passes (3,000 and 20,000) | `services/scoring/test/scan.test.ts`, `scenarios/test/scoring-scenarios.test.ts` | `run 7` |
 | 8 | Unreadable sheets to human review | Partly: they go to REVIEW and a review queue and are never scored or lost; no review screen or resolution flow yet | `scan.test.ts` | (part of 7) |
-| 9 | Objections paid and refunded | Not started | | |
+| 9 | Objections paid and refunded | Passes (12,000 paid objections; every success callback twice, 10% of second copies late; payments worker killed mid-refund; upheld refunded exactly once, rejected never, gateway ledger agrees) | `services/payments/test/objections.test.ts`, `services/scoring/test/objections.test.ts` | `run 9` |
 | 10 | Revised key: re-score, re-normalise, explain | Passes (3,000 and 20,000) | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
 | 11 | Scoring worker crashes mid-re-score | Passes (real container kill at ~40-50% of re-scoring; 3,000 x 10 runs, 20,000) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
 | 12 | Results live at the announced minute; lookups work with scoring stopped | Passes (3,000 and 20,000; real containers stopped) | `services/results/test/*.test.ts`, `scenarios/test/results-scenarios.test.ts` | `run 12` |
@@ -423,7 +451,7 @@ full system they may end up outside their preferences, which the summary reports
 | 16 | Corrupt sheet image | Passes: parked as CORRUPT (DLQ, error log with trace ID), other sheets unaffected, alert shown to the scanning operator | `scan.test.ts`, `notifications.test.ts` | `run 16` |
 | 15, 17, 18 | | Not started (18, rebuilding the merit list, has its groundwork: archived revisions restore with a checksum check) | | |
 
-`docker compose run --rm scenarios run all` runs 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14 and 16 in turn and prints a summary.
+`docker compose run --rm scenarios run all` runs 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14 and 16 in turn and prints a summary.
 
 ## 7. Known bugs and limitations
 

@@ -79,8 +79,16 @@ export function createGatewaySimulator(opts: { hmacSecret: string; stateFile?: s
   // change so a restart of the container does not make the "gateway" forget.
   let state: State = emptyState();
   if (opts.stateFile && fs.existsSync(opts.stateFile)) state = { ...emptyState(), ...JSON.parse(fs.readFileSync(opts.stateFile, 'utf8')) };
+  // Written at most every 200 ms: rewriting the whole file on every change made
+  // 12,000 objection payments quadratic (Scenario 9). A simulator crash can lose
+  // the last 200 ms of its own state; the platform's records are unaffected.
+  let saveTimer: NodeJS.Timeout | null = null;
   const save = () => {
-    if (opts.stateFile) fs.writeFileSync(opts.stateFile, JSON.stringify(state));
+    if (!opts.stateFile || saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      fs.writeFileSync(opts.stateFile!, JSON.stringify(state));
+    }, 200);
   };
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

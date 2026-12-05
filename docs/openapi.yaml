@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     Public, admin, internal and simulator endpoints.
 
@@ -1316,6 +1316,98 @@ paths:
         - { name: limit, in: query, required: false, schema: { type: integer, maximum: 20000, default: 10000 } }
       responses:
         '200': { description: '{ seats: [{ applicantId, centreId, shift, seatNumber }], next }' }
+  /objections:
+    post:
+      tags: [Scoring]
+      summary: File objections to questions of the candidate's own shift's provisional key (Scenario 9). Role CANDIDATE (own).
+      description: |
+        Only while the shift's latest key is PROVISIONAL and its objection window is open (shared clock).
+        One objection per candidate + key version + question; filing again changes nothing. Then pay
+        ₹100 per question: POST /fees/{applicantId}/pay with { purpose: OBJECTION, reference } (payments).
+        Trusted tooling (internal token) may name the candidate with applicantId.
+      servers: [{ url: http://localhost:3003 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [questions]
+              properties:
+                questions: { type: array, items: { type: integer, minimum: 1, maximum: 150 } }
+                applicantId: { type: string, format: uuid, description: internal token only }
+      responses:
+        '201': { description: '{ keyVersionId, shift, closesAt, filed: [q], alreadyFiled: [q], payments: [{ purpose: OBJECTION, reference }] }' }
+        '400': { description: Bad question numbers }
+        '404': { description: Not on the roster }
+        '409': { description: No provisional key open, or the window has closed }
+  /candidates/{applicantId}/objections:
+    get:
+      tags: [Scoring]
+      summary: A candidate's objections (paid, decision). Roles CANDIDATE (own), HELPDESK, SUBJECT_EXPERT.
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK }
+  /keys/{keyVersionId}/objections:
+    get:
+      tags: [Scoring]
+      summary: Per question - objections filed, paid, decision. Roles SUBJECT_EXPERT, CONTROLLER.
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: keyVersionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '[{ question, filed, paid, decision }]' }
+  /keys/{keyVersionId}/decisions:
+    post:
+      tags: [Scoring]
+      summary: Uphold or reject one question, after the window closes. Final; applies to every objection on it. Role SUBJECT_EXPERT.
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: keyVersionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question, decision, reason]
+              properties:
+                question: { type: integer }
+                decision: { type: string, enum: [UPHELD, REJECTED] }
+                reason: { type: string, minLength: 5 }
+                accepted: { type: array, items: { type: string, enum: [A, B, C, D] }, description: UPHELD - the corrected answer(s) }
+                dropped: { type: boolean, description: UPHELD - drop the question instead }
+      responses:
+        '200': { description: '{ keyVersionId, question, decision, repeated, objections }' }
+        '400': { description: Invalid, or UPHELD without the corrected answer }
+        '409': { description: Window still open, not a provisional key, or already decided differently }
+  /keys/{keyVersionId}/revision-draft:
+    get:
+      tags: [Scoring]
+      summary: The provisional key with every upheld change applied, ready to publish with POST /keys. Role SUBJECT_EXPERT.
+      servers: [{ url: http://localhost:3003 }]
+      parameters:
+        - { name: keyVersionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '{ basedOn, upheld: [{ question, change, reason }], publishWith: { shift, status: FINAL, reason, answers } }' }
+  /fees/{applicantId}/objections:
+    get:
+      tags: [Payments]
+      summary: The candidate's objection fees with their refunds. Roles CANDIDATE (own), FINANCE, HELPDESK.
+      servers: [{ url: http://localhost:3001 }]
+      parameters:
+        - { name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '[{ reference, amountPaise, status, refunds: [{ kind, status, amountPaise, reason }] }]' }
+  /finance/objections:
+    get:
+      tags: [Payments]
+      summary: Objection money per question - fees, paid, decision, upheld refunds requested and sent. Roles FINANCE, CONTROLLER.
+      servers: [{ url: http://localhost:3001 }]
+      responses:
+        '200': { description: '[{ reference, decision, fees, paid, upheld_refunds, refunded, refunds_pending }]' }
   /orders:
     post:
       tags: [Gateway simulator]

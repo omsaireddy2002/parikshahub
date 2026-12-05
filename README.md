@@ -4,7 +4,7 @@ The platform that takes a state recruitment exam from application to final selec
 centre allocation, admit cards, answer sheet scanning, scoring, answer key objections, result
 publication and notifications.
 
-> Status: scenarios 1-7, 10-14 and 16 run and pass; see the scenario table in
+> Status: scenarios 1-7, 9-14 and 16 run and pass; see the scenario table in
 > [docs/solution.md](docs/solution.md).
 >
 > **Runs locally; no public deployment.** Everything runs on one machine with Docker Compose, and the
@@ -76,11 +76,14 @@ docker compose run --rm tests
 Integration tests use their own `test_db`. The end-to-end scenario test runs against the live
 platform, so this command starts it if it is not already up.
 
+Random-sequence (property-based) tests of invariants 2, 3 and 4 run in the suite with a fixed, printed
+seed; to run many more: `docker compose run --rm -e PROPERTY_RUNS=500 tests npx vitest run property`.
+
 ## Run a scenario
 
 ```sh
 docker compose run --rm scenarios list
-docker compose run --rm scenarios run all --seed 42                # 1-7, 10-14, 16 in turn, then a summary
+docker compose run --rm scenarios run all --seed 42                # 1-7, 9-14, 16 in turn, then a summary
 docker compose run --rm scenarios run all --seed 42 --applicants 3000   # the same, quicker
 docker compose run --rm scenarios run 1 --seed 42
 docker compose run --rm scenarios run 2 --seed 42                # allocation, 20,000 applicants
@@ -90,6 +93,7 @@ docker compose run --rm scenarios run 4 --seed 42                # admit cards, 
 docker compose run --rm scenarios run 5 --seed 42                # photo change jumps the bulk run
 docker compose run --rm scenarios run 6 --seed 42                # 5,000 status requests during generation
 docker compose run --rm scenarios run 7 --seed 42                # hub upload breaks and resumes; same batch twice
+docker compose run --rm scenarios run 9 --seed 42                # 12,000 paid objections; upheld ones refunded exactly once
 docker compose run --rm scenarios run 10 --seed 42               # revised key: re-score, re-normalise, explain
 docker compose run --rm scenarios run 11 --seed 42               # the same with a scoring worker killed mid-re-score
 docker compose run --rm scenarios run 12 --seed 42               # results live at the announced minute; scoring stopped

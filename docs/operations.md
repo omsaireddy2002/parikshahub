@@ -286,6 +286,25 @@ for corrections would be: notify only candidates whose result changed (the "what
 or send corrections all by SMS over 2.5 hours, since a correction has no 30-minute promise. Neither is
 built.
 
+## Objections and refunds (measured)
+
+Scenario 9, 12,000 objections from 4,000 candidates (seed 42, laptop, one payments worker):
+
+| Step | Measured |
+|------|----------|
+| Filing (3 questions per candidate, 50 at a time) | 12,000 objections, one ObjectionFiled per filing |
+| Paying: create order, capture at the gateway simulator, two callbacks each (1,200 second copies late) | 1,000 s, about 12 payments/s |
+| Decisions: 12 questions upheld, 18 rejected | 4,824 paid objections to refund |
+| Refunds, with the payments worker killed after 50 | all 4,824 refunded once; 0 on rejected questions; gateway ledger agrees |
+
+**What is slow, and why it is acceptable.** Paying runs at about 12/s here. Each payment holds the fee's row
+lock while it calls the gateway (create order), on purpose: that is what stops a second order for the same
+fee (Scenario 1). 12,000 objections arrive over the objection window (days), not in a burst, so this is far
+above need. If it were needed: more payments API containers (the lock is per fee, not global).
+**Refunds** are sent by the payments worker in batches of 50, each refund with its own id as the gateway's
+idempotency key; a worker killed mid-batch rolls the batch's status updates back, and the retry gets the
+same refunds back from the gateway rather than new ones.
+
 ## What scales and what breaks first
 
 ## How queues drain

@@ -160,7 +160,7 @@ export class Client {
   scanSummary() {
     return this.internal('GET', `${this.urls.scoring}/internal/scan/summary`);
   }
-  publishKey(body: { shift: number; status: 'PROVISIONAL' | 'FINAL'; reason: string; answers: unknown }) {
+  publishKey(body: { shift: number; status: 'PROVISIONAL' | 'FINAL'; reason: string; answers: unknown; objectionsCloseAt?: string }) {
     return this.internal('POST', `${this.urls.scoring}/keys`, body);
   }
   processByKey(keyVersionId: string) {
@@ -326,6 +326,27 @@ export class Client {
   }
   hubAnswerKey(shift: number) {
     return this.call('GET', `${this.urls.hub}/admin/answer-key/${shift}`);
+  }
+
+  // ---- objections (Scenario 9) ----
+  /** As trusted tooling, filing for a named candidate (a candidate's own login files for themself). */
+  fileObjections(applicantId: string, questions: number[]) {
+    return this.call('POST', `${this.urls.scoring}/objections`, { applicantId, questions });
+  }
+  payObjection(applicantId: string, reference: string) {
+    return this.call('POST', `${this.urls.payments}/fees/${applicantId}/pay`, { purpose: 'OBJECTION', reference });
+  }
+  objectionSummary(keyVersionId: string) {
+    return this.call('GET', `${this.urls.scoring}/keys/${keyVersionId}/objections`);
+  }
+  decideQuestion(keyVersionId: string, body: Record<string, unknown>) {
+    return this.call('POST', `${this.urls.scoring}/keys/${keyVersionId}/decisions`, body);
+  }
+  revisionDraft(keyVersionId: string) {
+    return this.call('GET', `${this.urls.scoring}/keys/${keyVersionId}/revision-draft`);
+  }
+  financeObjections() {
+    return this.call('GET', `${this.urls.payments}/finance/objections`, undefined, { timeoutMs: 60_000 });
   }
 
   // ---- payments ----
