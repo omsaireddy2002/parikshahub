@@ -500,6 +500,26 @@ results. The API to submit an application exists and is tested (`POST /applicati
 idempotency key); only the screen for it was not built. Demo candidates are created by `demo-seed`, and
 bulk candidates by the dev generator (DR9).
 
+**DR35. Re-running allocation after new candidates become eligible.**
+*What the code does.* A run recomputes everyone from scratch: `executeRun` reads every ELIGIBLE
+applicant and calls `allocate()`, which places candidates in a fixed order (tier: scribe, ground floor,
+others; then application time; then applicant id) and numbers seats in that order. Re-running on
+unchanged data gives an identical result. Adding a newly eligible candidate can move candidates placed
+after them in that order. Measured with the real `allocate()` (20,000 applicants, 27,000 seats, one
+candidate added): 0 moved if the new candidate applied last; 6 changed centre or shift if they applied
+early (paying late does not change the application time) or need a ground-floor seat. Only candidates
+whose seat changed get a new admit card (DR10).
+*Intended operation.* Allocation runs once, after the fee window closes. Changes after admit cards are
+issued go through targeted relocation (DR31), which never moves anyone who does not need to move.
+*Known gap: payment is still accepted after allocation.* The code has no fee deadline and no
+application window: a candidate can pay at any time, including after an allocation run, and then
+becomes ELIGIBLE without a seat. The allocation invariant check reports such candidates as waiting for
+the next run, and the controller can start a new run at any time. So "the fee window closes before
+allocation" is an operating rule today, not something the system enforces.
+*Not built.* A fee/application deadline on the shared clock; incremental placement of late-eligible
+candidates into free seats (DR31's approach could be reused). No test yet covers adding one candidate
+and checking who else moves.
+
 ## 6. Scenario status
 
 Full run: 14/14 scenarios, 680/680 checks, seed 42, 3000 applicants – see [docs/run-all-output.txt](run-all-output.txt)
@@ -534,6 +554,10 @@ Full run: 14/14 scenarios, 680/680 checks, seed 42, 3000 applicants – see [doc
 - The queue name `notifications.maintenance` is declared in `services/notifications/src/queues.ts` but not
   used: the notifications worker runs its receipt sweep and department dispatch on a timer instead.
 - Scenarios 15, 17 and 18 are not built; 8 and 14 are partial (see §6).
+- No fee deadline or application window: a candidate can still pay after an allocation run and then
+  holds no seat until the next run, and a full re-run can move candidates placed after them (DR35).
+  Allocating once after the fee window closes is an operating rule, not enforced. No test covers
+  adding one candidate and checking who else moves.
 - Notifications: if revision n+1's import finished before revision n's (not possible in normal use: revisions are minutes apart and imported one at a time), a department would receive n+1 first and then ignore n. The in-order guarantee assumes revisions are imported in order.
 - Notifications: a vendor receipt is matched on idempotency key + message id and must be signed; a real vendor's receipt format and retry policy would need adapting.
 - Postgres `max_connections` is raised to 300 in Compose: every service and worker copy keeps its own Prisma pool, and the default 100 ran out in Scenario 14. Production would put PgBouncer in front.
