@@ -77,7 +77,10 @@ docker compose run --rm tests
 ```
 
 Integration tests use their own `test_db`. The end-to-end scenario test runs against the live
-platform, so this command starts it if it is not already up.
+platform, so this command starts it if it is not already up. The full suite takes about 15 minutes on a
+laptop (870 s measured on a fresh clone), most of it in the end-to-end scenario tests.
+
+Fresh clone on 6 Dec 2026: 132/132 tests, scenario 4 51/51.
 
 Random-sequence (property-based) tests of invariants 2, 3 and 4 run in the suite with a fixed, printed
 seed; to run many more: `docker compose run --rm -e PROPERTY_RUNS=500 tests npx vitest run property`.
@@ -113,6 +116,13 @@ generates the same applicants and choices; it prints a trace ID you can grep for
 The `scenarios` and `tests` containers mount the Docker socket **for fault injection only**: Scenario 4
 really kills an admit-card worker container (SIGKILL) halfway through a batch, and Scenario 11 a
 scoring worker mid-re-score; both restart the container afterwards.
+
+**Scenarios reset and reuse service data** (seeded applicants, allocation runs, sheets, results), so
+after running them the demo data no longer matches a fresh start. For a clean demo afterwards:
+
+```sh
+docker compose down -v && docker compose up --build -d
+```
 
 ## Load test
 
