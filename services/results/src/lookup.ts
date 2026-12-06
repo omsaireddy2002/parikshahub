@@ -92,16 +92,29 @@ export async function candidateChanges(db: Db, rollNumber: string, dateOfBirth: 
   const rows = await db.resultRow.findMany({ where: { rollNumber, revisionId: { in: revisions.map((r) => r.id) } } });
   const latest = rows.find((r) => r.revisionId === revisions[revisions.length - 1].id);
   if (!latest || latest.dateOfBirth.toISOString().slice(0, 10) !== dateOfBirth) return null;
+  // Which normalisation version and answer key each revision was built from (from the
+  // snapshot it was built from), so "what changed" is explained from what was PUBLISHED,
+  // not from whatever scoring holds now.
+  const snapshots = await db.normalisationSnapshot.findMany({
+    where: { normalisationVersionId: { in: [...new Set(revisions.map((r) => r.normalisationVersionId))] } },
+    select: { normalisationVersionId: true, version: true, keyVersionIds: true },
+  });
+  const snap = new Map(snapshots.map((s) => [s.normalisationVersionId, s]));
   return {
     rollNumber,
     applicantId: latest.applicantId,
     revisions: revisions.map((rev) => {
       const r = rows.find((x) => x.revisionId === rev.id);
+      const s = snap.get(rev.normalisationVersionId);
+      const keys = (s?.keyVersionIds ?? {}) as Record<string, string>;
       return {
         revisionNo: rev.revisionNo,
         reason: rev.reason,
         liveFrom: rev.liveFrom.toISOString(),
         normalisationVersionId: rev.normalisationVersionId,
+        normalisationVersion: s?.version ?? null,
+        // The answer key version used for this candidate's shift in this revision.
+        keyVersionId: r ? (keys[String(r.shift)] ?? null) : null,
         result: r ? { rawMarks: r.rawQuarters / 4, normalisedMarks: r.normalisedHundredths / 100, rank: r.rank, wrongAnswers: r.wrong } : null,
       };
     }),

@@ -77,7 +77,8 @@ export function Action({ label, run, disabled, confirm, secondary }: { label: st
           setMsg(null);
           try {
             const r = await run();
-            setMsg({ ok: true, text: typeof r === 'string' ? r : 'Done' });
+            // A run that returns '' has shown its own result (e.g. an explanation panel): no message.
+            setMsg(r === '' ? null : { ok: true, text: typeof r === 'string' ? r : 'Done' });
           } catch (e) {
             const detail = e instanceof ApiError && e.body && typeof e.body === 'object' && 'detail' in e.body ? ` (${JSON.stringify((e.body as { detail: unknown }).detail)})` : '';
             setMsg({ ok: false, text: (e instanceof Error ? e.message : String(e)) + detail });

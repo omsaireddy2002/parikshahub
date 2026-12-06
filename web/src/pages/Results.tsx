@@ -171,7 +171,11 @@ function PublicResultCard({ r, rollNumber, dateOfBirth, onAgain }: { r: any; rol
             ['Published', formatIST(r.liveSince)],
           ]}
         />
-        {why && <WhyChanged changes={why} />}
+        {why && (
+          <div className="why">
+            <WhyChanged changes={why} />
+          </div>
+        )}
         <div className="result-actions no-print">
           <button type="button" className="big" onClick={onAgain}>
             Check another result
@@ -184,8 +188,8 @@ function PublicResultCard({ r, rollNumber, dateOfBirth, onAgain }: { r: any; rol
               label="Why did my marks change?"
               secondary
               run={async () => {
-                setWhy(await api('/results/results/changes', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null }));
-                return 'Loaded';
+                setWhy(await api('/results/results/changes', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null }).catch((e: unknown) => ({ unavailable: e })));
+                return ''; // the explanation itself is the feedback
               }}
             />
           )}
@@ -231,11 +235,15 @@ export function ResultCard({ rollNumber, dateOfBirth, applicantId }: { rollNumbe
                     const changes = await api('/results/results/changes', { method: 'POST', body: { rollNumber, dateOfBirth }, session: null }).catch((e: unknown) => ({ unavailable: e }));
                     const marks = applicantId ? await api(`/scoring/candidates/${applicantId}/marks-changes`).catch((e: unknown) => ({ unavailable: e })) : null;
                     setWhy({ changes, marks });
-                    return 'Loaded';
+                    return ''; // the explanation itself is the feedback
                   }}
                 />
               </div>
-              {why && <WhyChanged changes={why.changes} marks={why.marks} />}
+              {why && (
+                <div className="why">
+                  <WhyChanged changes={why.changes} marks={why.marks} />
+                </div>
+              )}
             </>
           )
         }
@@ -256,27 +264,77 @@ function unavailableText(what: 'revisions' | 'marks', err: unknown): string {
   return 'This part could not be loaded right now. Please try again in a minute.';
 }
 
+const fmtMarks = (n: unknown) => (typeof n === 'number' ? (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, '')) : '—');
+const fmtNorm = (n: unknown) => (typeof n === 'number' ? n.toFixed(2) : '—');
+
+/** One sentence for the change from revision `prev` to revision `cur`, from published data only. */
+function describeChange(prev: any, cur: any, keyVersionNo: Map<string, number>): string {
+  const when = formatIST(cur.liveFrom);
+  const reason = cur.reason ? `${String(cur.reason).replace(/\.$/, '')}.` : '';
+  if (!cur.result) return `Revision ${cur.revisionNo} (published ${when}): ${reason} Your result is not part of this revision.`;
+  if (!prev?.result) return `Revision ${cur.revisionNo} (published ${when}): ${reason} Raw marks ${fmtMarks(cur.result.rawMarks)}, normalised ${fmtNorm(cur.result.normalisedMarks)}, rank ${cur.result.rank}.`;
+  const a = prev.result;
+  const b = cur.result;
+  const same = a.rawMarks === b.rawMarks && a.normalisedMarks === b.normalisedMarks && a.rank === b.rank;
+  let key = '';
+  if (prev.keyVersionId && cur.keyVersionId) {
+    if (prev.keyVersionId === cur.keyVersionId) key = ' Answer key for your shift: unchanged.';
+    else {
+      const from = keyVersionNo.get(prev.keyVersionId);
+      const to = keyVersionNo.get(cur.keyVersionId);
+      key = from && to ? ` Answer key for your shift: version ${from} → ${to}.` : ' Answer key for your shift: revised.';
+    }
+  }
+  const marks = same
+    ? 'Your marks and rank did not change.'
+    : `Raw marks ${fmtMarks(a.rawMarks)} → ${fmtMarks(b.rawMarks)}, normalised ${fmtNorm(a.normalisedMarks)} → ${fmtNorm(b.normalisedMarks)}, rank ${a.rank} → ${b.rank}.`;
+  return `Revision ${cur.revisionNo} (published ${when}): ${reason} ${marks}${key}`;
+}
+
 /**
- * "Why did my marks change": result revisions (results service) and answer key changes
- * (scoring service). Either part may be missing, empty, not scored yet, or have failed:
- * each is shown, or explained, on its own; nothing here may throw on missing data.
+ * "Why did my marks change", explained from the PUBLISHED revisions (results service):
+ *  - one revision: "Your marks haven't changed since they were first published on <date>.";
+ *  - later revisions: for each, what changed (old vs new marks and rank), the reason, and whether
+ *    the answer key for the candidate's shift changed.
+ * Question-by-question detail comes from scoring, and is shown only when scoring's comparison is
+ * for exactly the answer key versions the published revisions used (scoring's data can be newer
+ * or different from what was published). Every part may be missing or have failed; nothing here
+ * may throw on missing data. Without revisions (helpdesk view) the scoring detail is shown alone.
  */
 export function WhyChanged({ changes, marks }: { changes?: any; marks?: any }) {
   const revisions: any[] = Array.isArray(changes?.revisions) ? changes.revisions : [];
   const keyNew = marks?.keyVersions?.new;
+  const keyOld = marks?.keyVersions?.old;
   const questions: any[] = Array.isArray(marks?.questionsChanged) ? marks.questionsChanged : [];
+  const keyVersionNo = new Map<string, number>();
+  if (keyOld?.keyVersionId && typeof keyOld.version === 'number') keyVersionNo.set(keyOld.keyVersionId, keyOld.version);
+  if (keyNew?.keyVersionId && typeof keyNew.version === 'number') keyVersionNo.set(keyNew.keyVersionId, keyNew.version);
+  const latest = revisions[revisions.length - 1];
+  const previous = revisions[revisions.length - 2];
+  // Scoring's detail explains the published change only if it compares the same two key versions.
+  const detailMatches =
+    !!keyNew && !!latest && !!previous && latest.keyVersionId === keyNew.keyVersionId && previous.keyVersionId === (keyOld?.keyVersionId ?? null) && previous.keyVersionId !== latest.keyVersionId;
+  const showDetail = !changes ? !!keyNew : detailMatches;
+
   return (
     <>
       {changes?.unavailable ? (
         <p className="empty">{unavailableText('revisions', changes.unavailable)}</p>
       ) : changes && revisions.length === 0 ? (
         <p className="empty">No result revisions to show yet. This page will explain any change after results are announced.</p>
+      ) : changes && revisions.length === 1 ? (
+        <p className="why-sentence">Your marks haven&apos;t changed since they were first published on {formatIST(revisions[0].liveFrom)}.</p>
       ) : changes && (
         <>
-          <h2>Result revisions</h2>
+          <h2>What changed</h2>
+          <ul className="why-list">
+            {revisions.slice(1).map((cur, i) => (
+              <li key={cur.revisionNo}>{describeChange(revisions[i], cur, keyVersionNo)}</li>
+            ))}
+          </ul>
           <table>
             <thead>
-              <tr><th>Revision</th><th>Live from</th><th>Reason</th><th>Raw</th><th>Normalised</th><th>Rank</th></tr>
+              <tr><th>Revision</th><th>Published</th><th>Reason</th><th>Raw</th><th>Normalised</th><th>Rank</th></tr>
             </thead>
             <tbody>
               {revisions.map((v: any) => (
@@ -284,33 +342,36 @@ export function WhyChanged({ changes, marks }: { changes?: any; marks?: any }) {
                   <td>{v.revisionNo}</td>
                   <td>{formatIST(v.liveFrom)}</td>
                   <td>{v.reason}</td>
-                  <td>{v.result?.rawMarks}</td>
-                  <td>{v.result?.normalisedMarks?.toFixed(2)}</td>
-                  <td>{v.result?.rank}</td>
+                  <td>{fmtMarks(v.result?.rawMarks)}</td>
+                  <td>{fmtNorm(v.result?.normalisedMarks)}</td>
+                  <td>{v.result?.rank ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </>
       )}
-      {marks?.unavailable ? (
+
+      {!changes && marks?.unavailable ? (
         <p className="empty">{unavailableText('marks', marks.unavailable)}</p>
-      ) : marks && !keyNew ? (
+      ) : !changes && marks && !keyNew ? (
         // e.g. { scores: [], message: 'not scored yet' }: the sheet exists but has no marks yet.
-        <p className="empty">Your marks haven't been published yet. This page will explain any change after results are announced.</p>
-      ) : marks && (
+        <p className="empty">This candidate&apos;s sheet has not been scored yet, so there is no answer key change to explain.</p>
+      ) : changes && revisions.length > 1 && marks && !showDetail ? (
+        <p className="muted">A question-by-question breakdown is not available for this published result.</p>
+      ) : showDetail && (
         <>
-          <h2>Answer key changes that affected your marks</h2>
+          <h2>Answer key changes that affected these marks</h2>
           <p className="muted">
-            Key version {marks.keyVersions?.old?.version ?? '—'} → {keyNew.version ?? '—'}. Raw marks {marks.raw?.old ?? '—'} → {marks.raw?.new ?? '—'}
-            {marks.normalised?.new && <> ; normalised {marks.normalised?.old?.mark ?? '—'} → {marks.normalised.new.mark}</>}.
+            Key version {keyOld?.version ?? '—'} → {keyNew.version ?? '—'}. Raw marks {fmtMarks(marks.raw?.old)} → {fmtMarks(marks.raw?.new)}
+            {marks.normalised?.new && <>; normalised {fmtNorm(marks.normalised?.old?.mark)} → {fmtNorm(marks.normalised.new.mark)}</>}.
           </p>
           {questions.length === 0 ? (
-            <p className="empty">No answer key change affected your sheet.</p>
+            <p className="empty">No answer key change affected this sheet.</p>
           ) : (
             <table>
               <thead>
-                <tr><th>Question</th><th>Old answer</th><th>New answer</th><th>You marked</th><th>Change</th></tr>
+                <tr><th>Question</th><th>Old answer</th><th>New answer</th><th>Marked</th><th>Change</th></tr>
               </thead>
               <tbody>
                 {questions.map((q: any) => (
