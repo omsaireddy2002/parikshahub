@@ -1,6 +1,6 @@
 # ParikshaHub: Solution document
 
-Walkthrough video: &lt;link to be added&gt;
+Walkthrough video: https://www.loom.com/share/df74dbb69aa544ad9c1fbde39a739c56 (2:58; two short silent waits trimmed)
 
 ## 1. Requirements derived from the brief
 

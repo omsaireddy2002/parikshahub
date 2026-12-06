@@ -13,7 +13,7 @@ publication and notifications.
 > 20,000 candidates; 9 lakh for allocation), the k6 load test, and extrapolations whose assumptions
 > are written down in [docs/operations.md](docs/operations.md).
 
-Walkthrough video: &lt;link to be added&gt;
+Walkthrough video: https://www.loom.com/share/df74dbb69aa544ad9c1fbde39a739c56 (2:58; two short silent waits trimmed)
 
 ## One-command setup
 
