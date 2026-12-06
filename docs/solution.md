@@ -1,5 +1,7 @@
 # ParikshaHub: Solution document
 
+Walkthrough video: &lt;link to be added&gt;
+
 ## 1. Requirements derived from the brief
 
 ### Fees (Finance, invariant 1, scenario 1)
@@ -113,11 +115,11 @@ page, result lookup (roll number + date of birth, rate limited), published answe
 | A sheet for a candidate not on the roster | REVIEW ("candidate not on the roster"), never scored automatically. It may be a wrong barcode, a candidate moved by a late re-allocation, or fraud. |
 | Same barcode, different content | Keep the first stored sheet, store the second image too, record a conflict for a person; batch status shows it as a conflict. Never replace silently. |
 | Bytes that do not match the manifest hash | Rejected (422) without storing anything: the file was damaged in transit and the hub uploads it again. Different from a *corrupt scan* (the hub's own file is broken, hash matches): that one is stored, marked CORRUPT, and someone is told. |
-| SD for normalisation: population or sample? Rounding? Over whom? | **Confirmed by Algohire, 5 Dec 2026:** "1. Use the population standard deviation for both the shift and the overall figures, taken across candidates who appeared and were scored. 2. Round half away from zero. Keep full precision through the calculation and round only the final normalised mark to 2 decimal places." The implementation matches (DR18): population SD (divide by n) for each shift and overall; inputs are only SCORABLE sheets scored against the current key with no open barcode conflict (absent candidates have no sheet; REVIEW, CORRUPT, not-yet-ingested and conflicting sheets are excluded); no intermediate value is rounded; the final mark is rounded half away from zero, so -2.345 becomes -2.35. |
+| SD for normalisation: population or sample? Rounding? Over whom? | **Confirmed by Algohire (Prasanth K.) by email, 5 Dec 2026:** "1. Use the population standard deviation for both the shift and the overall figures, taken across candidates who appeared and were scored. 2. Round half away from zero. Keep full precision through the calculation and round only the final normalised mark to 2 decimal places." The implementation matches (DR18): population SD (divide by n) for each shift and overall; inputs are only SCORABLE sheets scored against the current key with no open barcode conflict (absent candidates have no sheet; REVIEW, CORRUPT, not-yet-ingested and conflicting sheets are excluded); no intermediate value is rounded; the final mark is rounded half away from zero, so -2.345 becomes -2.35. |
 | What if a shift's SD is 0? | Its candidates get the overall mean (the formula would divide by zero). Practically impossible with 150 questions, but defined. |
 | How does a candidate with several correct answers to one question score? | Marking any one accepted option is correct (+1). Marking two options is not possible in our data (one character per question); a real OMR would report it as invalid and the sheet would go to review. |
 | "Live at the exact minute, for everyone at once" vs caches, many API instances and clock skew | The decision is made per request on the server, with the shared controllable clock: the read model's pointer carries each revision's minute, written well before it. No job has to fire at the minute, so nothing can be late or partial. |
-| How does a candidate prove who they are on result day? | Roll number + date of birth (both on the admit card), checked server-side; a wrong date of birth and an unknown roll number get the same answer. Proper logins come later; this is the usual result-site practice and keeps the hot path to one Redis read. Rate limiting per IP is still needed against guessing dates of birth (not built). |
+| How does a candidate prove who they are on result day? | Roll number + date of birth (both on the admit card), checked server-side; a wrong date of birth and an unknown roll number get the same answer. Proper logins come later; this is the usual result-site practice and keeps the hot path to one Redis read. Guessing is rate limited per IP and per roll number (DR26). |
 | Merit tie-break after date of birth | The brief stops at date of birth. Roll number ascending as a last, deterministic tie-break (every candidate gets a unique rank). |
 | Is "earlier date of birth" the older candidate? | Yes: an earlier date ranks higher. |
 | Can a correction go live immediately? | Yes (default `liveFrom = now`), or at a later announced minute; never before the previous revision. |
@@ -136,7 +138,65 @@ page, result lookup (roll number + date of birth, rate limited), published answe
 
 ## 3. Architecture diagram
 
-To come.
+```mermaid
+flowchart TB
+  user["Browser"] --> web["web: nginx + React UI<br/>one origin, /api/service/..."]
+
+  subgraph services["Services: Express APIs, each owns its own PostgreSQL database"]
+    direction LR
+    payments[("payments<br/>payments_db")]
+    allocation[("allocation<br/>allocation_db")]
+    scoring[("scoring<br/>scoring_db")]
+    results[("results<br/>results_db")]
+    identity[("identity<br/>identity_db")]
+    notifications[("notifications<br/>notifications_db")]
+  end
+  web --> services
+
+  subgraph redis["Redis"]
+    direction LR
+    bus["BullMQ: service.events queues,<br/>work queues, dead-letter queues"]
+    rm["read models, rate limits,<br/>shared test clock"]
+  end
+  services -.->|"outbox relay: events written in the same transaction"| bus
+
+  subgraph workers["Workers: separate processes, each scales on its own"]
+    direction LR
+    pw["payments-worker"]
+    aw["allocation-worker"]
+    acw["admit-card-worker x2"]
+    sw["scoring-worker x2"]
+    rw["results-worker"]
+    nw["notifications-worker x2"]
+  end
+  bus --> workers
+
+  minio[("MinIO object storage<br/>answer-sheets, admit-cards, photos,<br/>normalisation-snapshots, results-archive")]
+  workers --> minio
+
+  subgraph sims["Simulators, with fault switches"]
+    direction LR
+    gw["payment-gateway"]
+    hub["scanning-hub"]
+    sms["sms-vendor"]
+    wa["whatsapp-vendor"]
+    dept["department-sim, 40 departments"]
+  end
+  gw <-->|"orders, signed callbacks, refunds"| payments
+  hub -->|"batch uploads"| scoring
+  nw -->|"send, signed receipts back"| sms & wa
+  nw -->|"signed webhooks"| dept
+  results --- rm
+```
+
+How it flows: the browser talks to one origin; nginx serves the React UI and proxies `/api/<service>/`
+to the six services. Each service owns its PostgreSQL database (its own database and login; no service
+can open another's) and never reads another service's data. When a service changes its state it writes
+the event to its own outbox table in the same transaction; a relay publishes it to BullMQ on Redis, onto
+`<service>.events` queues for each subscriber, and idempotent consumers in the workers apply it (DR1, DR2).
+Bulk and slow work (allocation runs, admit cards, ingestion, re-scoring, normalisation, notifications) runs
+in workers that scale and fail on their own; files live in MinIO, read models in Redis. The simulators
+stand in for the outside world, each with fault switches.
 
 ## 4. Service and worker boundaries
 
@@ -144,7 +204,10 @@ To come.
 |---------|------|-----|
 | allocation | applications (preferences, accessibility, application time) | these are exactly the inputs to seat allocation |
 | payments | fees, gateway orders, refunds, raw callbacks | money has its own consistency rules and audit needs |
-| scoring | (to come) | |
+| scoring | sheets, scan batches, answer key versions, scores, re-scoring processes, normalisation, objections and decisions | a revised key re-scores sheets and recomputes normalisation together; its own consistency rules |
+| results | publications, revisions, merit rows, the result-day read model | result day is read-heavy and spiky and must keep working while scoring is down |
+| identity | users, password hashes, roles | one place to sign tokens; every other service only verifies them (DR27) |
+| notifications | candidate notifications, vendor receipts, department deliveries, alerts | slow, external, rate-limited sending must never slow lookups or scoring (DR29, DR30) |
 
 Workers: `payments-worker` (ApplicationSubmitted consumer, reconciliation, refunds),
 `allocation-worker` (FeeSettled and AllocationCompleted consumers, allocation runs), `admit-card-worker`
@@ -286,7 +349,7 @@ scores stragglers. "Done" is decided by counting scorable sheets against scores 
 timers. Each chunk is one transaction with `ON CONFLICT (sheet, key) DO NOTHING`: a crash rolls it
 back, a retry or duplicate writes nothing twice.
 
-**DR18. Integer quarter-marks; normalisation in floating point, rounded once (confirmed by Algohire, 5 Dec 2026).**
+**DR18. Integer quarter-marks; normalisation in floating point, rounded once (confirmed by Algohire (Prasanth K.) by email, 5 Dec 2026).**
 Marks are stored as quarters (+4/-1/0), so they are exact. *Who counts:* candidates who appeared and
 were scored: the normalisation query (`services/scoring/src/process.ts`, `runNormalisation`) takes
 only sheets with status SCORABLE scored against each shift's current key, and skips any sheet with an
@@ -430,37 +493,51 @@ with its image, none lost, none scored twice for a key, every conflict flagged a
 Seeds are fixed and printed (`PROPERTY_SEED`); the suite runs 12 and 10 sequences, and
 `PROPERTY_RUNS=500` runs more.
 
+**DR34. Applications come from seed data and the scenario runner, not from an application form.**
+Applications come from seed data and the scenario runner (CandidatesRegistered), not from an application
+form. The brief says it judges the core, not the screens, so time went to fees, allocation, scoring and
+results. The API to submit an application exists and is tested (`POST /applications`, with an
+idempotency key); only the screen for it was not built. Demo candidates are created by `demo-seed`, and
+bulk candidates by the dev generator (DR9).
+
 ## 6. Scenario status
+
+Full run: 14/14 scenarios, 680/680 checks, seed 42, 3000 applicants – see [docs/run-all-output.txt](run-all-output.txt)
+(`docker compose run --rm scenarios run all --seed 42 --applicants 3000`). Check counts below are from that run.
 
 | # | Scenario | Status | Test | Runner |
 |---|----------|--------|------|--------|
-| 1 | Gateway timeout, duplicate and late callbacks | Passes | `services/payments/test/payments.test.ts`, `scenarios/test/scenario1.test.ts` | `run 1` |
-| 2 | Allocation for 9 lakh, no overfill, accessibility met, re-run identical | Passes (small and full scale) | `services/allocation/test/algorithm.test.ts`, `services/allocation/test/allocation-run.test.ts`, `scenarios/test/scenario2.test.ts` | `run 2 [--scale full]` |
-| 3 | Centre cancelled three days before | Passes (20,000 candidates, 22 centres: 848 moved + 18 renumbered, cards urgent while the bulk run was at 40%, each notified once, re-derivation identical) | `services/allocation/test/relocate.test.ts`, `cancellation.test.ts`, `services/notifications/test/notifications.test.ts` | `run 3` |
-| 4 | Admit cards for 9 lakh, worker killed halfway, no gaps or duplicates | Passes (20,000 and 3,000; 9 lakh extrapolated, see operations) | `services/allocation/test/admit-cards.test.ts`, `scenarios/test/admit-card-scenarios.test.ts` | `run 4` |
-| 5 | Photo change regenerates one card ahead of the bulk run | Passes | same | `run 5` |
-| 6 | Thousands of status requests during generation | Passes | same | `run 6` |
-| 7 | Hub upload breaks and resumes; same batch uploaded twice (also concurrently) | Passes (3,000 and 20,000) | `services/scoring/test/scan.test.ts`, `scenarios/test/scoring-scenarios.test.ts` | `run 7` |
-| 8 | Unreadable sheets to human review | Partly: they go to REVIEW and a review queue and are never scored or lost; no review screen or resolution flow yet | `scan.test.ts` | (part of 7) |
-| 9 | Objections paid and refunded | Passes (12,000 paid objections; every success callback twice, 10% of second copies late; payments worker killed mid-refund; upheld refunded exactly once, rejected never, gateway ledger agrees) | `services/payments/test/objections.test.ts`, `services/scoring/test/objections.test.ts` | `run 9` |
-| 10 | Revised key: re-score, re-normalise, explain | Passes (3,000 and 20,000) | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
-| 11 | Scoring worker crashes mid-re-score | Passes (real container kill at ~40-50% of re-scoring; 3,000 x 10 runs, 20,000) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
-| 12 | Results live at the announced minute; lookups work with scoring stopped | Passes (3,000 and 20,000; real containers stopped) | `services/results/test/*.test.ts`, `scenarios/test/results-scenarios.test.ts` | `run 12` |
-| 13 | 9 lakh notifications through a lossy, rate-limited SMS vendor | Passes (20,000 and 3,000; 9 lakh extrapolated, see operations) | `services/notifications/test/notifications.test.ts` | `run 13` |
-| 14 | Corrected normalisation published as a revision; departments notified | Passes for the department part (one department down for a simulated day gets every revision once, in order, signed); revisions with reasons and immutable rows from Scenario 12 | `notifications.test.ts`, `publish.test.ts` | `run 14` |
-| 16 | Corrupt sheet image | Passes: parked as CORRUPT (DLQ, error log with trace ID), other sheets unaffected, alert shown to the scanning operator | `scan.test.ts`, `notifications.test.ts` | `run 16` |
-| 15, 17, 18 | | Not started (18, rebuilding the merit list, has its groundwork: archived revisions restore with a checksum check) | | |
+| 1 | Gateway timeout, duplicate and late callbacks | PASS – 55/55 | `services/payments/test/payments.test.ts`, `scenarios/test/scenario1.test.ts` | `run 1` |
+| 2 | Allocation for 9 lakh, no overfill, accessibility met, re-run identical | PASS – 47/47 (also run at full scale, 9 lakh) | `services/allocation/test/algorithm.test.ts`, `allocation-run.test.ts`, `allocation.property.test.ts`, `scenarios/test/scenario2.test.ts` | `run 2 [--scale full]` |
+| 3 | Centre cancelled three days before | PASS – 47/47 (also at 20,000 candidates: 848 moved + 18 renumbered, cards urgent while the bulk run was at 40%, each notified once, re-derivation identical) | `services/allocation/test/relocate.test.ts`, `cancellation.test.ts`, `services/notifications/test/notifications.test.ts` | `run 3` |
+| 4 | Admit cards for 9 lakh, worker killed halfway, no gaps or duplicates | PASS – 51/51 (9 lakh extrapolated, see operations) | `services/allocation/test/admit-cards.test.ts`, `scenarios/test/admit-card-scenarios.test.ts` | `run 4` |
+| 5 | Photo change regenerates one card ahead of the bulk run | PASS – 51/51 | same | `run 5` |
+| 6 | Thousands of status requests during generation | PASS – 49/49 | same | `run 6` |
+| 7 | Hub upload breaks and resumes; same batch uploaded twice (also concurrently) | PASS – 55/55 | `services/scoring/test/scan.test.ts`, `intake.property.test.ts`, `scenarios/test/scoring-scenarios.test.ts` | `run 7` |
+| 8 | 3,000 unreadable sheets to human review | Partial. Built: an unreadable sheet (or one not on the roster, or with malformed responses) is stored as REVIEW with a reason and a `scoring.review` job, is never scored or lost, and is listed on the scanning operator's page; scoring and normalisation do not wait for it, and publication readiness is blocked while any remain (decision in §2). Not built: a person resolving a review (correcting and scoring the sheet), a consumer for the `scoring.review` queue, and a runner scenario with 3,000 unreadable sheets (Scenario 7 includes about 1% unreadable sheets). | `scan.test.ts`; `services/results/test/publish.test.ts` (publication refused while review sheets remain) | (part of 7) |
+| 9 | Objections paid and refunded | PASS – 48/48 (also at 12,000 objections: every success callback twice, 10% of second copies late, payments worker killed mid-refund; upheld refunded exactly once, rejected never, gateway ledger agrees) | `services/payments/test/objections.test.ts`, `services/scoring/test/objections.test.ts` | `run 9` |
+| 10 | Revised key: re-score, re-normalise, explain | PASS – 46/46 | `services/scoring/test/rescore.test.ts`, `rules.test.ts`, `normalise.test.ts`, `scoring-scenarios.test.ts` | `run 10` |
+| 11 | Scoring worker crashes mid-re-score | PASS – 48/48 (real container kill at ~40-50% of re-scoring) | `rescore.test.ts`, `scoring-scenarios.test.ts` | `run 11` |
+| 12 | Results live at the announced minute; lookups work with scoring stopped | PASS – 49/49 (real containers stopped) | `services/results/test/*.test.ts`, `scenarios/test/results-scenarios.test.ts` | `run 12` |
+| 13 | 9 lakh notifications through a lossy, rate-limited SMS vendor | PASS – 48/48 (also at 20,000; 9 lakh extrapolated, not proven on a laptop: see operations) | `services/notifications/test/notifications.test.ts` | `run 13` |
+| 14 | Corrected normalisation published as a revision; departments notified | Partial – department part done; corrected normalisation not done. The runner scenario passes (44/44): a department down for a simulated day receives every revision once, in order, signed. Not built: detecting and correcting one shift's normalisation and publishing that as the revision (the runner publishes revisions of the same normalisation). | `notifications.test.ts`, `publish.test.ts` | `run 14` |
+| 15 | Attendance arrives late and out of order | Not built | | |
+| 16 | Corrupt sheet image | PASS – 42/42 (parked as CORRUPT, DLQ, error log with trace ID, other sheets unaffected, alert shown to the scanning operator) | `scan.test.ts`, `notifications.test.ts` | `run 16` |
+| 17 | One event type changes shape; old and new versions side by side | Not built (the rule is in events.md: a breaking change is a new version) | | |
+| 18 | Merit list deleted and rebuilt from history | Not built (groundwork: archived revisions restore with a checksum check) | | |
 
 `docker compose run --rm scenarios run all` runs 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14 and 16 in turn and prints a summary.
 
 ## 7. Known bugs and limitations
 
+- The web UI has no automated tests; it was checked by hand (desktop and narrow widths, each demo role).
+- The queue name `notifications.maintenance` is declared in `services/notifications/src/queues.ts` but not
+  used: the notifications worker runs its receipt sweep and department dispatch on a timer instead.
+- Scenarios 15, 17 and 18 are not built; 8 and 14 are partial (see §6).
 - Notifications: if revision n+1's import finished before revision n's (not possible in normal use: revisions are minutes apart and imported one at a time), a department would receive n+1 first and then ignore n. The in-order guarantee assumes revisions are imported in order.
 - Notifications: a vendor receipt is matched on idempotency key + message id and must be signed; a real vendor's receipt format and retry policy would need adapting.
 - Postgres `max_connections` is raised to 300 in Compose: every service and worker copy keeps its own Prisma pool, and the default 100 ran out in Scenario 14. Production would put PgBouncer in front.
 
-- No authentication yet: `GET /applications/:id` and `GET /fees/:applicantId` are open to anyone
-  who knows the applicant's UUID (invariant 10 is not met yet).
 - Gateway callbacks start a new trace: the gateway does not echo our trace ID, so a payment's trace
   is linked to the callback through the merchant order id, not through one trace ID.
 - A capture whose amount differs from the order, or for an unknown order, is logged as an error
@@ -472,8 +549,6 @@ Seeds are fixed and printed (`PROPERTY_SEED`); the suite runs 12 and 10 sequence
   next to a stale status. The money was right; the view was inconsistent. Both are now read from one
   repeatable-read snapshot. This is very likely the earlier failure (5 Dec, morning) that did not
   reproduce in 18 runs and whose failing test was not captured.
-- Admit card endpoints have no authentication yet: anyone with a candidate's id can get their
-  card's download link (invariant 10 not met yet). Ids are random UUIDs, which limits guessing but is not access control.
 - /verify reads Postgres directly (one primary-key lookup). It is not yet served from a read model
   that survives the allocation database being down.
 - A chunk whose cards keep failing ends in the DLQ after 5 attempts; the sweeper cannot re-add it
@@ -487,7 +562,6 @@ Seeds are fixed and printed (`PROPERTY_SEED`); the suite runs 12 and 10 sequence
   new allocation run keeps the shift it was ingested with.
 - Sheets uploaded after a normalisation do not trigger a new one on their own; the next key
   publication (or a manual trigger, not built yet) does.
-- Answer keys are published with the internal token; there are no subject-expert logins yet.
 - Logins are username + password only (no second factor, no password reset, no self-registration of
   candidate logins: demo logins are seeded). Tokens are HS256 with one shared secret (see DR27).
 - Results learns candidates only from CandidatesRegistered, which started with this step: applications
@@ -505,4 +579,57 @@ Seeds are fixed and printed (`PROPERTY_SEED`); the suite runs 12 and 10 sequence
 
 ## 8. Use of AI and how its output was checked
 
-To come.
+**How I used AI.** I used Claude (chat) to read the brief, plan, and write prompts, and Claude Code in
+VS Code to write most of the code, tests and docs. I reviewed every summary, asked Algohire when the
+brief was unclear (the normalisation rules, DR18; and the update that a live deployment is not
+required), and checked the running system by hand.
+
+**How the work was checked.**
+- 132 automated tests in 27 files (Vitest), run in Docker against real Postgres, Redis and MinIO:
+  unit tests of the pure rules (allocation, relocation, scoring, normalisation, merit, notification
+  routing), integration tests per service, and end-to-end tests that drive the scenario runner.
+- Property-based tests (fast-check, fixed and printed seed) for invariants 2 and 3 (random sequences
+  of eligibility, runs, re-runs, cancellations and photo changes) and invariant 4 (random sheet-intake
+  sequences); run with 100 sequences each as well as the suite's default.
+- The scenario runner: 14 scenarios, each followed by every service's invariant checks; the full run is
+  in [run-all-output.txt](run-all-output.txt) (680/680 checks).
+- Independent checks where possible: the payment gateway simulator's own ledger for charges and refunds,
+  an independent re-implementation of scoring and normalisation in the runner, and the load test.
+- Manual checks in the UI, with each demo role.
+
+**Real problems found in AI-written code, and how each was caught** (each is in the git history):
+- Fee view counted a callback as soon as it was received, before it was applied, so a test saw two callbacks on a PENDING fee; caught by a failing test (commit 5d56ea6).
+- The invariant 3 check decided who was in the allocation snapshot by timestamps from a clock the tests move, so at full scale it silently skipped candidates; caught at 9 lakh scale and replaced by a count check (82b5b55).
+- The allocation invariant check used `NOT EXISTS` and took over 5 minutes at 9 lakh; caught by the full-scale run, rewritten with `EXCEPT` (82b5b55).
+- Two racing normalisation jobs wrote two identical normalisation versions; caught by the Scenario 10 run (f1d01d0).
+- The scoring sweeper raced the re-scoring chunks and re-scored the rest of a shift in one big transaction; caught by the scenario runs (f1d01d0).
+- The shared 1 MB request limit rejected 10,000-sheet manifests and the error was reported as a 500; caught while measuring at 20,000 sheets (9cbd50c).
+- A rare test failure came from the fee view reading the fee and its callback count in two separate queries; caught by a full-suite run, fixed with one snapshot read (3b6b194).
+- Normalisation counted sheets with an open barcode conflict; caught while checking the board's confirmed rules (83cd5da).
+- The gateway simulator rewrote its whole state file on every change, which made 12,000 payments quadratic; caught by the Scenario 9 run at 12,000 (91fe5f3).
+- "Why did my marks change?" crashed the page (blank) for a candidate with no marks yet; found by me in manual testing (1ba2f53).
+
+**Lesson.** AI writes plausible code fast; the tests, invariant checks and scenario runs are what made
+it trustworthy. Most of the problems above looked correct in review and were only caught by running the
+system at scale or under failure.
+
+## 9. Assumptions
+
+Where the brief left something open, this is what was assumed (details and reasons in §2 and the DRs).
+
+- No live deployment: per Algohire's update, the system runs locally; the load test numbers are reported and assumptions documented ([operations.md](operations.md)).
+- Normalisation: population SD for each shift and overall, over candidates who appeared and were scored (sheets with an open barcode conflict excluded); full precision, rounded half away from zero to 2 decimals only at the end; a shift with SD 0 gets the overall mean (DR18; confirmed by Algohire).
+- Raw marks are integer quarter-marks; a question with several correct answers accepts any one of them; a dropped question gives everyone +1 (DR18, §2).
+- Merit: an earlier date of birth (the older candidate) ranks higher; roll number is the final tie-break, so every rank is unique (DR21).
+- Fee waiver eligibility is taken from the application as declared; certificates are not verified (§2).
+- The application time used as the allocation tie-break is stamped by the server from the controllable clock (§2); identical times are broken by applicant id (DR6).
+- Accessibility needs come before preference and application time; a district with no suitable seat falls back to the fixed order D01, D02, ...; inside a district, the centre/shift with the most free seats; candidates do not choose shifts (DR6, §2).
+- An allocation re-run reissues cards only for candidates whose seat changed (DR10).
+- A centre cancellation moves only that centre's candidates, own shift first; a ground-floor holder who does not need it may be renumbered in the same centre and shift (DR31).
+- Unreadable sheets never block scoring, but they block final publication (§2).
+- Result-day identity is roll number + date of birth; lookups are rate limited per IP and per roll number (DR23, DR26).
+- A correction can go live immediately or at a later minute, never before the previous revision (§2).
+- Notifications: 13% of candidates by SMS and 87% by WhatsApp, chosen by a hash of the candidate id; candidates' phone numbers are not modelled (DR29).
+- Department selections: the top 3,200/9,00,000 of the merit list, dealt round-robin to 40 departments; every revision is sent (DR30).
+- Objections: ₹100 per question, decided only after the deadline, decisions final; only paid objections on upheld questions are refunded (DR32, §2).
+- Applications come from seed data and the scenario runner, not a form (DR34).

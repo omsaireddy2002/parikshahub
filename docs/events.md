@@ -356,8 +356,12 @@ Payload: `{}`.
 | `scoring.maintenance` | BullMQ job scheduler | scoring-worker | `sweep` every 30s: re-enqueue sheets stuck in RECEIVED; sweep open processes | 1 |
 | `notifications.events` | outbox relays | notifications-worker | ResultPublished, AlertRaised | 2 |
 | `notifications.import` | ResultPublished consumer | notifications-worker | `import` `{ revisionId, archiveBucket, archiveKey, rowsSha256 }`, jobId `import-{revisionId}` | 1 |
-| `notifications.sms` | import, receipt sweep (fallbacks) | notifications-worker | `send` `{ notificationId }`, jobId = notification id; **global limiter 8 per 100 ms (80/s) across all workers**; 12 attempts | 20 per process |
-| `notifications.whatsapp` | import, receipt sweep (fallbacks) | notifications-worker | same; global limiter 50 per 100 ms (500/s) | 50 per process |
+| `notifications.sms` | import, receipt sweep (fallbacks) | notifications-worker | `send` `{ notificationId }`, jobId = notification id; **global limiter 8 per 100 ms (80/s) across all workers**; 12 attempts | 5 per process |
+| `notifications.whatsapp` | import, receipt sweep (fallbacks) | notifications-worker | same; global limiter 50 per 100 ms (500/s) | 20 per process |
+
+The name `notifications.maintenance` is declared in `services/notifications/src/queues.ts` but not used:
+there is no such queue. The notifications worker runs its receipt sweep and department dispatch on a
+2-second timer instead.
 
 Every queue has the same defaults (`packages/shared/src/queues.ts`):
 

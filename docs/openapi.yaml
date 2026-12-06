@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub API
-  version: 0.8.0
+  version: 0.9.0
   description: |
     Public, admin, internal and simulator endpoints.
 
@@ -714,7 +714,7 @@ paths:
                 rollNumber: { type: string }
                 dateOfBirth: { type: string, format: date }
       responses:
-        '200': { description: '{ rollNumber, applicantId, revisions: [{ revisionNo, reason, liveFrom, normalisationVersionId, result }], whyMarksChanged }' }
+        '200': { description: '{ rollNumber, applicantId, revisions: [{ revisionNo, reason, liveFrom, normalisationVersionId, normalisationVersion, keyVersionId (answer key used for this candidate''s shift in that revision), result: { rawMarks, normalisedMarks, rank, wrongAnswers } | null }], whyMarksChanged }' }
         '404': { description: No result for these details }
   /publications:
     post:
@@ -1408,6 +1408,52 @@ paths:
       servers: [{ url: http://localhost:3001 }]
       responses:
         '200': { description: '[{ reference, decision, fees, paid, upheld_refunds, refunded, refunds_pending }]' }
+  /applications:
+    get:
+      tags: [Applications]
+      summary: Find an application by roll number (helpdesk search). Roles HELPDESK, CONTROLLER.
+      description: Never includes the photo (invariant 10); same fields as GET /applications/{id} without photoKey.
+      servers: [{ url: http://localhost:3002 }]
+      parameters:
+        - { name: rollNumber, in: query, required: true, schema: { type: string, pattern: '^R[0-9]{9}$', example: R100000003 } }
+      responses:
+        '200': { description: '{ id, name, dateOfBirth, districtPrefs, accessibility: { groundFloor, scribe }, feeWaiver, appliedAt, status, feeStatus, feeSettledAt, rollNumber }' }
+        '400': { description: rollNumber missing or not R + 9 digits }
+        '404': { description: No application with that roll number }
+  /finance/overview:
+    get:
+      tags: [Payments]
+      summary: Fee counts by status, the latest 50 refunds and the 50 most recently changed fees. Roles FINANCE, CONTROLLER.
+      servers: [{ url: http://localhost:3001 }]
+      responses:
+        '200': { description: '{ feesByStatus: { PENDING, PAID, FAILED, WAIVED }, refunds: [{ gatewayTxnId, amountPaise, status, reason, attempts, createdAt }], recentFees: [{ applicantId, status, amountPaise, settledAt, orders: [{ id, status, gatewayTxnId }] }] }' }
+  /scan/batches:
+    get:
+      tags: [Scanning]
+      summary: The latest 200 upload batches with received and missing counts. Roles SCANNING_OPERATOR, CONTROLLER.
+      servers: [{ url: http://localhost:3003 }]
+      responses:
+        '200': { description: '[{ hubId, batchId, sheets, received, missing, createdAt }]' }
+  /invariants:
+    get:
+      tags: [Internal]
+      summary: The same checks as GET /internal/invariants, for a signed-in user (the UI's System health page).
+      description: |
+        Served by every service that owns invariants: payments (roles FINANCE, CONTROLLER), allocation,
+        scoring, results and notifications (role CONTROLLER). The internal token is also accepted.
+        allocation and scoring accept ?checkObjects=true (also check files in object storage).
+      servers:
+        - { url: http://localhost:3001 }
+        - { url: http://localhost:3002 }
+        - { url: http://localhost:3003 }
+        - { url: http://localhost:3004 }
+        - { url: http://localhost:3006 }
+      parameters:
+        - { name: checkObjects, in: query, required: false, schema: { type: boolean } }
+      responses:
+        '200': { description: '{ passed, checks: [{ name, passed, violations }] } (every service but notifications also includes service)' }
+        '401': { description: Not signed in }
+        '403': { description: Role not allowed }
   /orders:
     post:
       tags: [Gateway simulator]

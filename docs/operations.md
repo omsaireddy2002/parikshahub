@@ -307,10 +307,94 @@ same refunds back from the gateway rather than new ones.
 
 ## What scales and what breaks first
 
+Summary of the measured sections above.
+
+| Area | Scales by | Breaks first (measured or reasoned) |
+|------|-----------|-------------------------------------|
+| Result lookups | more stateless results containers; Redis serves every lookup | one container's Node.js event loop at about 2,700 req/s; the database fallback at about 1,200 req/s ([Result day](#result-day-measured)) |
+| Admit card generation | more admit-card workers | CPU per card (about 30 ms) and, on this laptop, the single local MinIO ([Admit card release](#admit-card-release-measured)) |
+| Sheet upload and ingestion | more scoring workers; hubs upload in parallel | hub bandwidth for real 100 KB images ([Answer sheets and scoring](#answer-sheets-and-scoring-measured)) |
+| Allocation | one run at a time by design (advisory lock); about 2 minutes for 9 lakh | not a throughput problem: a run is all-or-nothing and repeatable ([Seat allocation](#seat-allocation-measured)) |
+| Notifications | more notifications workers, bounded by the vendors' limits (SMS 80/s, WhatsApp 500/s) | on this laptop, the database writes per send, not the vendors: 9 lakh in 30 minutes is designed for but not proven here ([Notifications](#notifications-measured)) |
+| Objection payments | more payments API containers (the lock is per fee) | about 12 payments/s per laptop, far above need ([Objections and refunds](#objections-and-refunds-measured)) |
+| Everything | | PostgreSQL connections: every process keeps its own pool; `max_connections` is 300 here and ran out at 100; production needs PgBouncer |
+
 ## How queues drain
+
+Every queue is BullMQ on Redis ([events.md](events.md#queues-and-retry-rules)): retries with exponential
+back-off, then a per-queue dead-letter queue with an error log line, so a poison message never blocks
+the rest. Work that must not run faster than a partner allows is held by a global limiter in Redis
+(SMS 80/s, WhatsApp 500/s), so extra work waits in the queue instead of being lost or flooding the vendor.
+Sweepers re-enqueue anything left behind by a crash (pending admit cards and chunks every 30 s,
+received sheets and open re-scoring processes every 30 s, stale gateway orders every 30 s, refunds every
+10 s in batches of 50, notification receipts and department deliveries every 2 s). Urgent work has its
+own queue with a reserved consumer (photo changes, moved candidates). Measured drain rates are in each
+section above: admit cards about 40 cards/s per worker, sheets 120-180/s, SMS 80/s, refunds in batches.
 
 ## Keeping marks and money correct
 
+- **Money (invariant 1):** one fee per applicant and purpose (unique key), a per-fee row lock while
+  paying, the gateway transaction id as the callback idempotency key, reconciliation of stale orders,
+  refunds unique per charge (and one per upheld objection) sent with an idempotency key; checked by
+  payments' invariant endpoint and, independently, by the gateway simulator's ledger.
+- **Seats (invariants 2, 3):** a pure deterministic algorithm, one transaction per run, unique keys and
+  a pre-commit validation; cancellations are derived runs that are re-derivable.
+- **Marks (invariants 4-6):** sheet id + content hash decide duplicate or conflict; one score per sheet
+  per key (unique key); re-scoring completes by counts; normalisation is versioned, follows the
+  board-confirmed rules (solution.md DR18), and is recomputed independently by the scenario runner.
+- **Results (invariants 6, 7):** published only when scoring's readiness is all green; rows immutable
+  (database trigger) with a checksum and an archive copy; every correction is a new numbered revision.
+- **Everywhere:** state and events never disagree (transactional outbox); consumers are idempotent;
+  every service exposes `GET /internal/invariants`, and the scenario runner checks all of them after
+  every scenario ([run-all-output.txt](run-all-output.txt)).
+
 ## Monitoring and alerts
 
-## Rough monthly cost
+What exists today: JSON logs with a trace ID on every line (one ID follows a request through events and
+jobs); `/health` per service (database and Redis); an error log line for every dead-lettered job;
+`GET /internal/invariants` per service; AlertRaised events shown to the right role (corrupt sheets to the
+scanning operator, failed department deliveries to the controller); admit card progress and the
+notifications report endpoints.
+
+What production would add (not built): metrics and dashboards (request rate, p95 and error rate per
+service, queue depth and age per queue, DLQ size, vendor 429s and receipt rates, Postgres connections),
+and alerts on: any DLQ entry, any failed invariant check (run every few minutes), queue age above a
+threshold (admit cards, notifications), lookup p95 or error rate on result day, refunds pending longer
+than an hour, and unreached candidates after a publication.
+
+## Rough monthly cost (estimate)
+
+**Estimate only: every price below is an assumption, not a quote.** Assumed: a managed cloud in India,
+USD 1 = ₹85, prices rounded; sized for the peak months (application, admit card release, result day),
+smaller the rest of the year.
+
+| Item | Assumption | Per month (estimate) |
+|------|------------|----------------------|
+| App containers | 3 nodes of 8 vCPU / 32 GB running services and workers (scaled up for peak days) | about ₹50,000 |
+| PostgreSQL | managed, 4 vCPU / 32 GB, high availability, 500 GB | about ₹60,000 |
+| Redis | managed, 2 nodes, 13 GB | about ₹25,000 |
+| Object storage | about 200 GB (9 lakh sheet images at 100-200 KB, 9 lakh admit cards at 8 KB, archives) plus requests | about ₹1,500 |
+| Load balancer, logs, backups, egress | 9 lakh admit card downloads, logs kept 30 days | about ₹15,000 |
+| **Infrastructure total** | | **about ₹1.5 lakh a month** |
+| Notifications per publication | DR29: 1,17,000 SMS at ₹0.25 + 7,83,000 WhatsApp at ₹0.80 (assumed prices) | **about ₹6.56 lakh per publication** (₹2.25 lakh if all by SMS, but 2.5 hours) |
+
+The largest variable cost is notifications, not infrastructure: every corrected revision notifies every
+candidate again, so a publication with two corrections costs about ₹20 lakh in messages (see
+[Notifications](#notifications-measured)).
+
+## Peak-day login surge (design, not load-tested)
+
+Logins are CPU-heavy on purpose: passwords are checked with bcrypt (cost factor 10, `bcryptjs` in the
+identity service). Measured on this laptop, one check takes about 115 ms of CPU, so one core handles
+roughly 8 logins per second. The design keeps logins off the hottest paths:
+
+- **Result lookups need no login:** roll number + date of birth, served from Redis (DR23, DR26), so the
+  result-day peak never touches identity.
+- **Stateless tokens:** identity signs 15-minute JWTs that every service verifies locally, so identity
+  is the only place logins cost CPU and it scales horizontally (add containers behind the proxy).
+- **Scale ahead of known peaks:** admit card release and the day before the exam are known dates; run
+  more identity containers then (for example, 20 cores give roughly 160 logins per second).
+- **Rate limits:** today, 10 failed logins per username per 15 minutes lock that username (counted in
+  Redis, HTTP 429). There is no per-IP login limit yet; one would be added for the peak.
+- **A waiting room** (a queue page in front of login) is the fallback if logins arrive faster than the
+  identity containers can check them; not built.

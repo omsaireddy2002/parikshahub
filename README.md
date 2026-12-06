@@ -4,13 +4,16 @@ The platform that takes a state recruitment exam from application to final selec
 centre allocation, admit cards, answer sheet scanning, scoring, answer key objections, result
 publication and notifications.
 
-> Status: scenarios 1-7, 9-14 and 16 run and pass; see the scenario table in
+> Status: scenarios 1-7, 9-13 and 16 pass; 8 and 14 are partial; 15, 17 and 18 are not built. See the scenario table in
 > [docs/solution.md](docs/solution.md).
 >
-> **Runs locally; no public deployment.** Everything runs on one machine with Docker Compose, and the
+> **Runs locally; no public deployment.** Per Algohire's update, a live deployment is not required: the system
+> runs locally, the load test numbers are reported, and assumptions are documented. Everything runs on one machine with Docker Compose, and the
 > walkthrough is recorded against that local setup. Scale is shown with scaled-down runs (3,000 and
 > 20,000 candidates; 9 lakh for allocation), the k6 load test, and extrapolations whose assumptions
 > are written down in [docs/operations.md](docs/operations.md).
+
+Walkthrough video: &lt;link to be added&gt;
 
 ## One-command setup
 
@@ -164,3 +167,4 @@ infra/postgres      database-per-service init script
 - [Event and queue catalogue](docs/events.md)
 - [Operations](docs/operations.md)
 - [OpenAPI specification](docs/openapi.yaml)
+- [Full scenario run output](docs/run-all-output.txt) (14/14 scenarios, 680/680 checks, seed 42, 3,000 applicants)
